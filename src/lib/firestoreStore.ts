@@ -31,8 +31,8 @@ import type {
   PosSalaryPayment,
   PosServiceJob,
 } from "../demos/shared/demoTypes";
-import { canEditStockForRole } from "./auth";
-import { db, handleFirestoreError, OperationType } from "./firebase";
+import { canEditStockForRole, normalizePhoneInput, type UserProfileDoc } from "./auth";
+import { auth, db, handleFirestoreError, OperationType } from "./firebase";
 
 const APP_CONFIG_DOC_ID = "main";
 const INVOICE_WINDOW_DAYS = 180;
@@ -76,6 +76,108 @@ export function sanitizeProductDocId(rawSkuOrId: string, fallbackId?: string): s
   if (cleaned.length >= 1 && cleaned.length <= 64) return cleaned;
   if (fallbackId && /^[a-zA-Z0-9_-]{1,64}$/.test(fallbackId)) return fallbackId;
   return `BCE-${Date.now().toString(36).toUpperCase()}`;
+}
+
+/**
+ * Reconciles `employees` with `users` (role === "staff") for Admin so both the Staff page
+ * and Servicing job assignment picker always stay 100% consistent.
+ * - Excludes admin users and any deactivated staff (`active === false`).
+ * - Backfills any active `staff` user in `users` that lacks a matching `employees` document.
+ */
+export function reconcileAdminEmployees(
+  rawEmployees: PosEmployee[],
+  rawUsers: UserProfileDoc[],
+): { employees: PosEmployee[]; missingEmployeeDocs: PosEmployee[] } {
+  const inactiveUids = new Set<string>();
+  const inactivePhones = new Set<string>();
+  const activeStaffUsers: UserProfileDoc[] = [];
+
+  for (const user of rawUsers) {
+    if (user.role !== "staff") continue;
+    const uid = user.uid || user.staffId || "";
+    const phone = normalizePhoneInput(user.phone || "");
+    if (user.active === false) {
+      if (uid) inactiveUids.add(uid);
+      if (user.staffId) inactiveUids.add(user.staffId);
+      if (phone) inactivePhones.add(phone);
+      continue;
+    }
+    activeStaffUsers.push({
+      ...user,
+      uid,
+      phone,
+    });
+  }
+
+  const normalizedEmployees: PosEmployee[] = [];
+  const seenIds = new Set<string>();
+  const seenAuthUids = new Set<string>();
+  const seenPhones = new Set<string>();
+
+  for (const emp of rawEmployees) {
+    if (emp.active === false) continue;
+    const authUid = emp.authUid || emp.id;
+    const phone = normalizePhoneInput(emp.phone || "");
+    if (inactiveUids.has(emp.id) || inactiveUids.has(authUid)) continue;
+    if (phone && inactivePhones.has(phone)) continue;
+    if (seenIds.has(emp.id) || (authUid && seenAuthUids.has(authUid))) continue;
+
+    const cleanEmp: PosEmployee = {
+      ...emp,
+      authUid,
+      phone: phone || emp.phone,
+      address: emp.address || "—",
+      monthlySalary: Math.max(0, Math.round(Number(emp.monthlySalary) || 0)),
+      active: true,
+      role: "staff",
+      roleType: "staff",
+    };
+
+    normalizedEmployees.push(cleanEmp);
+    seenIds.add(cleanEmp.id);
+    if (authUid) seenAuthUids.add(authUid);
+    if (phone) seenPhones.add(phone);
+  }
+
+  const missingEmployeeDocs: PosEmployee[] = [];
+  const fallbackNow = new Date().toISOString();
+
+  for (const staffUser of activeStaffUsers) {
+    const uid = staffUser.uid || staffUser.staffId || "";
+    if (!uid) continue;
+    const phone = normalizePhoneInput(staffUser.phone || "");
+    const alreadyExists =
+      seenIds.has(uid) ||
+      seenAuthUids.has(uid) ||
+      (staffUser.staffId ? seenIds.has(staffUser.staffId) : false) ||
+      (phone ? seenPhones.has(phone) : false);
+
+    if (alreadyExists) continue;
+
+    const syncedEmp: PosEmployee = {
+      id: uid,
+      authUid: uid,
+      name: staffUser.name?.trim() || "স্টাফ",
+      phone: phone || staffUser.phone || "",
+      address: "—",
+      monthlySalary: 0,
+      joinedAt: staffUser.createdAt || fallbackNow,
+      active: true,
+      role: "staff",
+      roleType: "staff",
+      passwordUpdatedAt: staffUser.passwordUpdatedAt || staffUser.createdAt || fallbackNow,
+    };
+
+    normalizedEmployees.push(syncedEmp);
+    missingEmployeeDocs.push(syncedEmp);
+    seenIds.add(uid);
+    seenAuthUids.add(uid);
+    if (phone) seenPhones.add(phone);
+  }
+
+  normalizedEmployees.sort((a, b) => (b.joinedAt || "").localeCompare(a.joinedAt || ""));
+
+  return { employees: normalizedEmployees, missingEmployeeDocs };
 }
 
 async function safeGetCollection<T>(
@@ -245,7 +347,8 @@ export async function loadInitialPosState(
     suppliers,
     purchases,
     ledger,
-    employees,
+    rawEmployees,
+    rawUsers,
     salaryPayments,
     returns,
   ] = await Promise.all([
@@ -295,6 +398,9 @@ export async function loadInitialPosState(
       : Promise.resolve([]),
     isAdmin ? safeGetCollection<PosEmployee>("employees", [limit(200)]) : Promise.resolve([]),
     isAdmin
+      ? safeGetCollection<UserProfileDoc>("users", [limit(200)]).catch(() => [])
+      : Promise.resolve([]),
+    isAdmin
       ? safeGetCollection<PosSalaryPayment>("salaryPayments", [
           orderBy("paidAt", "desc"),
           limit(QUERY_DOC_LIMIT),
@@ -302,6 +408,19 @@ export async function loadInitialPosState(
       : Promise.resolve([]),
     isAdmin ? safeGetCollection<DemoReturn>("returns", [limit(QUERY_DOC_LIMIT)]) : Promise.resolve([]),
   ]);
+
+  let employees: PosEmployee[] = [];
+  if (isAdmin) {
+    const reconciled = reconcileAdminEmployees(rawEmployees, rawUsers);
+    employees = reconciled.employees;
+    if (reconciled.missingEmployeeDocs.length > 0) {
+      const backfillBatch = writeBatch(db);
+      for (const emp of reconciled.missingEmployeeDocs) {
+        backfillBatch.set(doc(db, "employees", emp.id), stripUndefined({ ...emp }));
+      }
+      void backfillBatch.commit().catch(() => {});
+    }
+  }
 
   const rawAccounts =
     Array.isArray(configDoc?.accounts) && configDoc.accounts.length > 0
@@ -571,23 +690,59 @@ export async function saveSupplierDoc(supplier: DemoSupplier): Promise<void> {
 }
 
 export async function saveEmployeeDoc(employee: PosEmployee & { authUid?: string }): Promise<void> {
+  const uid = employee.authUid || employee.id;
+  const payload = stripUndefined({
+    ...employee,
+    id: employee.id,
+    authUid: uid,
+    role: "staff",
+    roleType: "staff",
+    active: employee.active !== false,
+  });
   try {
-    await setDoc(doc(db, "employees", employee.id), stripUndefined({ ...employee }));
+    await setDoc(doc(db, "employees", employee.id), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `employees/${employee.id}`);
   }
 }
 
-export async function deleteEmployeeDoc(id: string): Promise<void> {
+export async function deleteEmployeeDoc(
+  id: string,
+  options?: { authUid?: string; phone?: string },
+): Promise<void> {
+  const currentAdminUid = auth.currentUser?.uid || "";
   const batch = writeBatch(db);
   batch.delete(doc(db, "employees", id));
-  // Mark matching user profile inactive if it exists under the same ID
+
+  const candidateUids = new Set<string>([id]);
+  if (options?.authUid) candidateUids.add(options.authUid);
+
   try {
-    const userRef = doc(db, "users", id);
-    const snap = await getDoc(userRef);
-    if (snap.exists()) {
-      batch.set(userRef, { ...snap.data(), active: false }, { merge: true });
+    for (const uid of candidateUids) {
+      if (!uid || uid === currentAdminUid) continue;
+      const userRef = doc(db, "users", uid);
+      const snap = await getDoc(userRef);
+      if (snap.exists() && snap.data()?.role === "staff") {
+        batch.delete(userRef);
+      }
     }
+
+    const cleanPhone = normalizePhoneInput(options?.phone || "");
+    if (cleanPhone) {
+      const usersSnap = await getDocs(
+        query(collection(db, "users"), where("phone", "==", cleanPhone), limit(20)),
+      );
+      for (const userDoc of usersSnap.docs) {
+        if (userDoc.id === currentAdminUid) continue;
+        if (userDoc.data()?.role === "staff") {
+          batch.delete(userDoc.ref);
+          if (userDoc.id !== id) {
+            batch.delete(doc(db, "employees", userDoc.id));
+          }
+        }
+      }
+    }
+
     await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `employees/${id}`);

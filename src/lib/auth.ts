@@ -6,8 +6,8 @@ import {
   updatePassword,
   type User as FirebaseUser,
 } from "firebase/auth";
-import { doc, getDoc, setDoc } from "firebase/firestore";
-import type { PosAuthUser, PosUserRole } from "../demos/shared/demoTypes";
+import { doc, getDoc, setDoc, writeBatch } from "firebase/firestore";
+import type { PosAuthUser, PosEmployee, PosUserRole } from "../demos/shared/demoTypes";
 import { BUSINESS } from "./config";
 import {
   auth,
@@ -249,18 +249,27 @@ export async function loginWithFirebase(
 
 /**
  * Provisions a new Field Staff Firebase Auth account using an isolated
- * secondary Firebase App instance so the logged-in Admin stays signed in.
+ * secondary Firebase App instance so the logged-in Admin stays signed in,
+ * and atomically writes BOTH `users/{uid}` and `employees/{uid}` in one batch.
  */
 export async function provisionStaffFirebaseAccount(input: {
   name: string;
   phone: string;
   password: string;
+  address?: string;
+  monthlySalary?: number;
   roleType?: "staff";
   staffId?: string;
-}): Promise<{ ok: true; uid: string; phone: string } | { ok: false; error: string }> {
+}): Promise<
+  { ok: true; uid: string; phone: string; employee: PosEmployee } | { ok: false; error: string }
+> {
   const cleanPhone = normalizePhoneInput(input.phone);
   const cleanPassword = normalizePasswordInput(input.password);
+  const cleanName = input.name.trim();
 
+  if (!cleanName) {
+    return { ok: false, error: "কর্মীর নাম লিখুন" };
+  }
   if (!cleanPhone || cleanPhone.length < 10) {
     return { ok: false, error: "সঠিক মোবাইল নম্বর লিখুন" };
   }
@@ -278,7 +287,7 @@ export async function provisionStaffFirebaseAccount(input: {
     const nowIso = new Date().toISOString();
     const profile: UserProfileDoc = {
       uid: newUid,
-      name: input.name.trim(),
+      name: cleanName,
       phone: cleanPhone,
       role: "staff",
       staffId: input.staffId || newUid,
@@ -287,13 +296,30 @@ export async function provisionStaffFirebaseAccount(input: {
       passwordUpdatedAt: nowIso,
     };
 
+    const employee: PosEmployee = {
+      id: newUid,
+      authUid: newUid,
+      name: cleanName,
+      phone: cleanPhone,
+      address: input.address?.trim() || "—",
+      monthlySalary: Math.max(0, Math.round(Number(input.monthlySalary) || 0)),
+      joinedAt: nowIso,
+      active: true,
+      role: "staff",
+      roleType: "staff",
+      passwordUpdatedAt: nowIso,
+    };
+
     try {
-      await setDoc(doc(db, "users", newUid), profile);
+      const batch = writeBatch(db);
+      batch.set(doc(db, "users", newUid), profile);
+      batch.set(doc(db, "employees", newUid), employee);
+      await batch.commit();
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `users/${newUid}`);
+      handleFirestoreError(err, OperationType.CREATE, `users/${newUid}+employees/${newUid}`);
     }
 
-    return { ok: true, uid: newUid, phone: cleanPhone };
+    return { ok: true, uid: newUid, phone: cleanPhone, employee };
   } catch (error) {
     return { ok: false, error: mapFirebaseAuthErrorBn(error) };
   }

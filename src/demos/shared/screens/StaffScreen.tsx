@@ -76,6 +76,7 @@ export function StaffScreen() {
   const [address, setAddress] = useState<string>("");
   const [monthlySalary, setMonthlySalary] = useState<string>("");
   const [creatingStaff, setCreatingStaff] = useState<boolean>(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Admin Password Info Modal
   const [pwTarget, setPwTarget] = useState<PosEmployee | null>(null);
@@ -291,7 +292,7 @@ export function StaffScreen() {
           <div>
             <strong>রোল-ভিত্তিক নিরাপদ লগইন সক্রিয়</strong>
             <small>
-              নতুন স্টাফ বা সার্ভিসিং কর্মী যোগ করলে আলাদা নিরাপদ লগইন অ্যাকাউন্ট তৈরি হবে (অ্যাডমিন সেশন লগআউট হবে না)। সার্ভিসিং কর্মী স্টক এডিট ও সার্ভিসিং পরিচালনা করতে পারবেন; রিপোর্ট, ক্রয় ও আর্থিক হিসাব শুধুমাত্র অ্যাডমিনের জন্য সংরক্ষিত।
+              নতুন স্টাফ যোগ করলে আলাদা নিরাপদ লগইন অ্যাকাউন্ট তৈরি হবে (অ্যাডমিন সেশন লগআউট হবে না)। ফিল্ড স্টাফ শুধুমাত্র তার অ্যাসাইন করা সার্ভিসিং কাজ ও নোটিফিকেশন দেখতে পারবেন; স্টক, রিপোর্ট, ক্রয় ও আর্থিক হিসাব শুধুমাত্র অ্যাডমিনের জন্য সংরক্ষিত।
             </small>
           </div>
         </div>
@@ -446,7 +447,16 @@ export function StaffScreen() {
                     <button
                       type="button"
                       aria-label={`${emp.name} মুছে ফেলুন`}
-                      onClick={() => deleteEmployee(emp.id)}
+                      disabled={deletingId === emp.id}
+                      onClick={async () => {
+                        if (deletingId) return;
+                        setDeletingId(emp.id);
+                        try {
+                          await deleteEmployee(emp.id);
+                        } finally {
+                          setDeletingId(null);
+                        }
+                      }}
                       className="dm-icon-btn"
                       style={{ width: 44, height: 44, color: "var(--dm-rose)" }}
                     >

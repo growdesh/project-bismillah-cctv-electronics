@@ -177,3 +177,77 @@ test("resolves root and legacy /demo/retail-pos paths cleanly", () => {
   assert.equal(resolveRetailPosSubPath("/demo/retail-pos/stock"), "/stock");
   assert.equal(resolveRetailPosSubPath("/demo/retail-pos/sales/new/"), "/sales/new");
 });
+
+test("reconcileAdminEmployees syncs missing active staff users and filters inactive/admin profiles", async () => {
+  const { reconcileAdminEmployees } = await import("./firestoreStore");
+  const result = reconcileAdminEmployees(
+    [
+      {
+        id: "uid-existing",
+        authUid: "uid-existing",
+        name: "সচল কর্মী",
+        phone: "01711000111",
+        address: "সিলেট",
+        monthlySalary: 12000,
+        joinedAt: "2026-11-01T10:00:00.000Z",
+        active: true,
+        role: "staff",
+        roleType: "staff",
+      },
+      {
+        id: "uid-deactivated",
+        authUid: "uid-deactivated",
+        name: "নিষ্ক্রিয় কর্মী",
+        phone: "01711000222",
+        address: "সিলেট",
+        monthlySalary: 10000,
+        joinedAt: "2026-11-02T10:00:00.000Z",
+        active: true,
+        role: "staff",
+        roleType: "staff",
+      },
+    ],
+    [
+      {
+        uid: "uid-admin",
+        name: "অ্যাডমিন",
+        phone: OWNER_PHONE,
+        role: "admin",
+        active: true,
+      },
+      {
+        uid: "uid-existing",
+        name: "সচল কর্মী",
+        phone: "01711000111",
+        role: "staff",
+        staffId: "uid-existing",
+        active: true,
+      },
+      {
+        uid: "uid-deactivated",
+        name: "নিষ্ক্রিয় কর্মী",
+        phone: "01711000222",
+        role: "staff",
+        staffId: "uid-deactivated",
+        active: false,
+      },
+      {
+        uid: "uid-missing-emp",
+        name: "নতুন ফিল্ড স্টাফ",
+        phone: "01711000333",
+        role: "staff",
+        staffId: "uid-missing-emp",
+        active: true,
+        createdAt: "2026-12-01T10:00:00.000Z",
+      },
+    ],
+  );
+
+  assert.equal(result.employees.length, 2);
+  assert.equal(result.employees[0].id, "uid-missing-emp");
+  assert.equal(result.employees[0].authUid, "uid-missing-emp");
+  assert.equal(result.employees[0].role, "staff");
+  assert.equal(result.employees[1].id, "uid-existing");
+  assert.equal(result.missingEmployeeDocs.length, 1);
+  assert.equal(result.missingEmployeeDocs[0].id, "uid-missing-emp");
+});

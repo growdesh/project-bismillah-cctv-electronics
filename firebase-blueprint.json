@@ -92,6 +92,7 @@
         "monthlySalary": { "type": "number" },
         "joinedAt": { "type": "string", "maxLength": 40 },
         "active": { "type": "boolean" },
+        "role": { "type": "string", "enum": ["staff"] },
         "roleType": { "type": "string", "enum": ["staff"] },
         "passwordUpdatedAt": { "type": "string", "maxLength": 40 }
       },

@@ -188,12 +188,14 @@ export interface DemoSettings {
 
 export interface PosEmployee {
   id: string;
+  authUid?: string;
   name: string;
   phone: string;
   address: string;
   monthlySalary: number;
   joinedAt: string;
   active: boolean;
+  role?: "staff";
   roleType?: "staff";
   passwordUpdatedAt?: string;
 }
@@ -389,7 +391,7 @@ export interface DemoStoreValue {
   }) => Promise<PosEmployee | null>;
   updateEmployeePassword: (employeeId: string, newPassword: string) => Promise<boolean>;
   updateAdminPassword: (newPassword: string) => Promise<boolean>;
-  deleteEmployee: (id: string) => void;
+  deleteEmployee: (id: string) => Promise<boolean>;
   paySalary: (input: {
     employeeId: string;
     month: string;

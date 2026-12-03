@@ -24,7 +24,6 @@ import {
   sanitizeProductDocId,
   saveAppConfigDoc,
   saveCustomerDoc,
-  saveEmployeeDoc,
   saveLedgerTransaction,
   saveNotificationsBatch,
   savePurchaseTransaction,
@@ -56,7 +55,6 @@ import type {
   DemoSupplier,
   DemoTradeInput,
   PosAuthUser,
-  PosEmployee,
   PosNotification,
   PosSalaryPayment,
   PosServiceJob,
@@ -595,7 +593,7 @@ export function DemoProvider({
   const updateProduct = useCallback<DemoStoreValue["updateProduct"]>(
     async (productId, patch) => {
       if (!canEditStockForRole(currentUser.role)) {
-        toast("শুধুমাত্র অ্যাডমিন ও সার্ভিসিং কর্মী পণ্য এডিট করতে পারবেন");
+        toast("শুধুমাত্র অ্যাডমিন পণ্য এডিট করতে পারবেন");
         return false;
       }
 
@@ -750,7 +748,7 @@ export function DemoProvider({
   const updateProductCategory = useCallback<DemoStoreValue["updateProductCategory"]>(
     (productId, category) => {
       if (!canEditStockForRole(currentUser.role)) {
-        toast("শুধুমাত্র অ্যাডমিন ও সার্ভিসিং কর্মী ক্যাটাগরি পরিবর্তন করতে পারবেন");
+        toast("শুধুমাত্র অ্যাডমিন ক্যাটাগরি পরিবর্তন করতে পারবেন");
         return;
       }
       const clean = category.trim() || "সাধারণ";
@@ -787,10 +785,15 @@ export function DemoProvider({
         toast("শুধুমাত্র অ্যাডমিন নতুন স্টাফ যোগ করতে পারবেন");
         return null;
       }
+      const cleanName = input.name.trim();
       const cleanPhone = normalizePhoneInput(input.phone);
       const cleanPw = normalizePasswordInput(input.password || "");
       const roleType: "staff" = "staff";
 
+      if (!cleanName) {
+        toast("কর্মীর নাম লিখুন");
+        return null;
+      }
       if (!cleanPhone || cleanPhone.length < 10) {
         toast("সঠিক মোবাইল নম্বর লিখুন");
         return null;
@@ -801,9 +804,11 @@ export function DemoProvider({
       }
 
       const provisioned = await provisionStaffFirebaseAccount({
-        name: input.name.trim(),
+        name: cleanName,
         phone: cleanPhone,
         password: cleanPw,
+        address: input.address.trim() || "—",
+        monthlySalary: Math.max(0, Math.round(input.monthlySalary)),
         roleType,
       });
 
@@ -812,25 +817,7 @@ export function DemoProvider({
         return null;
       }
 
-      const nowIso = new Date().toISOString();
-      const employee: PosEmployee = {
-        id: provisioned.uid,
-        name: input.name.trim(),
-        phone: provisioned.phone,
-        address: input.address.trim() || "—",
-        monthlySalary: Math.max(0, Math.round(input.monthlySalary)),
-        joinedAt: nowIso,
-        active: true,
-        roleType,
-        passwordUpdatedAt: nowIso,
-      };
-
-      try {
-        await saveEmployeeDoc({ ...employee, authUid: provisioned.uid });
-      } catch {
-        toast("স্টাফ প্রোফাইল Firestore-এ সংরক্ষণ করতে সমস্যা হয়েছে");
-      }
-
+      const employee = provisioned.employee;
       setState((prev) => ({
         ...prev,
         employees: [employee, ...prev.employees.filter((e) => e.id !== employee.id)],
@@ -870,17 +857,29 @@ export function DemoProvider({
   );
 
   const deleteEmployee = useCallback<DemoStoreValue["deleteEmployee"]>(
-    (id) => {
-      setState((prev) => ({
-        ...prev,
-        employees: prev.employees.filter((e) => e.id !== id),
-      }));
-      void deleteEmployeeDoc(id).catch(() => {
-        toast("স্টাফ মুছতে সমস্যা হয়েছে");
-      });
-      toast("স্টাফ তালিকা থেকে সরানো ও অ্যাকাউন্ট নিষ্ক্রিয় করা হয়েছে");
+    async (id) => {
+      if (currentUser.role !== "admin") {
+        toast("শুধুমাত্র অ্যাডমিন স্টাফ মুছতে পারবেন");
+        return false;
+      }
+      const target = stateRef.current.employees.find((e) => e.id === id);
+      try {
+        await deleteEmployeeDoc(id, {
+          authUid: target?.authUid || id,
+          phone: target?.phone,
+        });
+        setState((prev) => ({
+          ...prev,
+          employees: prev.employees.filter((e) => e.id !== id),
+        }));
+        toast("স্টাফ তালিকা থেকে সরানো ও লগইন অ্যাকাউন্ট বাতিল করা হয়েছে");
+        return true;
+      } catch {
+        toast("স্টাফ মুছতে সমস্যা হয়েছে। আবার চেষ্টা করুন।");
+        return false;
+      }
     },
-    [toast],
+    [currentUser.role, toast],
   );
 
   const paySalary = useCallback<DemoStoreValue["paySalary"]>(
