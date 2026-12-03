@@ -7,6 +7,9 @@ import {
   FileText,
   Lock,
   MapPin,
+  MessageSquare,
+  Minus,
+  PackagePlus,
   Phone,
   Plus,
   Search,
@@ -75,9 +78,12 @@ export function ServicingScreen() {
     addServiceJob,
     updateServiceJobStaff,
     updateServiceJobStatus,
+    logServiceJobParts,
+    updateServiceJobFieldNotes,
     completeServiceJob,
     toast,
   } = useDemo();
+  const isAdmin = currentUser.role === "admin";
 
   const { search: urlSearch } = useRouter();
   const queryJobId = useMemo(
@@ -138,6 +144,18 @@ export function ServicingScreen() {
   // Linked Invoice Receipt Preview Modal
   const [previewInvoice, setPreviewInvoice] = useState<DemoInvoice | null>(null);
 
+  // Field Servicing: Log Products/Parts Used Modal (mobile-friendly, selling price only)
+  const [partsJob, setPartsJob] = useState<PosServiceJob | null>(null);
+  const [partsSearch, setPartsSearch] = useState<string>("");
+  const [partQtyMap, setPartQtyMap] = useState<Record<string, number>>({});
+  const [savingParts, setSavingParts] = useState<boolean>(false);
+
+  // Field Servicing: Work Notes & Status Modal
+  const [notesJob, setNotesJob] = useState<PosServiceJob | null>(null);
+  const [fieldNotesDraft, setFieldNotesDraft] = useState<string>("");
+  const [fieldStatusDraft, setFieldStatusDraft] = useState<ServiceJobStatus>("ongoing");
+  const [savingNotes, setSavingNotes] = useState<boolean>(false);
+
   const kpis = useMemo(() => {
     const ongoing = visibleServiceJobs.filter(
       (j) => j.status === "ongoing" || j.status === "pending",
@@ -145,7 +163,10 @@ export function ServicingScreen() {
     const completed = visibleServiceJobs.filter(
       (j) => j.status === "completed" || j.status === "delivered",
     ).length;
-    const totalCharge = visibleServiceJobs.reduce((sum, j) => sum + j.serviceCharge, 0);
+    const totalCharge = visibleServiceJobs.reduce(
+      (sum, j) => sum + (j.serviceCharge || 0) + (j.partsTotal || 0),
+      0,
+    );
     return { ongoing, completed, totalCharge };
   }, [visibleServiceJobs]);
 
@@ -274,18 +295,20 @@ export function ServicingScreen() {
   };
 
   const parsedCharge = Math.max(0, Math.round(parseAmountInput(chargeInput)));
+  const chargeJobPartsTotal = Math.max(0, Math.round(chargeJob?.partsTotal ?? 0));
+  const computedGrandTotal = parsedCharge + chargeJobPartsTotal;
   const computedPaid =
     payMode === "full"
-      ? parsedCharge
+      ? computedGrandTotal
       : payMode === "due"
         ? 0
-        : Math.max(0, Math.min(parsedCharge, Math.round(parseAmountInput(partialPaidInput))));
-  const computedDue = Math.max(0, parsedCharge - computedPaid);
+        : Math.max(0, Math.min(computedGrandTotal, Math.round(parseAmountInput(partialPaidInput))));
+  const computedDue = Math.max(0, computedGrandTotal - computedPaid);
 
   const handleCompleteSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!chargeJob) return;
-    if (parsedCharge <= 0) {
+    if (computedGrandTotal <= 0) {
       toast("সার্ভিসিং চার্জের পরিমাণ লিখুন");
       return;
     }
@@ -298,6 +321,105 @@ export function ServicingScreen() {
       status: completeStatus,
     });
     setChargeJob(null);
+  };
+
+  const openPartsModal = (job: PosServiceJob) => {
+    setPartsJob(job);
+    setPartsSearch("");
+    setPartQtyMap({});
+  };
+
+  const filteredPickerProducts = useMemo(() => {
+    const q = partsSearch.trim().toLowerCase();
+    return state.products.filter((p) => {
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
+        (p.company || "").toLowerCase().includes(q)
+      );
+    });
+  }, [state.products, partsSearch]);
+
+  const selectedPartsSummary = useMemo(() => {
+    const items: { productId: string; name: string; sku: string; qty: number; rate: number; subtotal: number }[] = [];
+    for (const [productId, rawQty] of Object.entries(partQtyMap)) {
+      const qty = Math.max(0, Math.round(rawQty));
+      if (qty <= 0) continue;
+      const prod = state.products.find((p) => p.id === productId);
+      if (!prod) continue;
+      items.push({
+        productId: prod.id,
+        name: prod.name,
+        sku: prod.sku,
+        qty,
+        rate: prod.saleRate,
+        subtotal: qty * prod.saleRate,
+      });
+    }
+    const subtotal = items.reduce((sum, item) => sum + item.subtotal, 0);
+    return { items, subtotal };
+  }, [partQtyMap, state.products]);
+
+  const setPartQty = (productId: string, nextQty: number, maxStock: number) => {
+    const clamped = Math.max(0, Math.min(maxStock, Math.round(nextQty)));
+    setPartQtyMap((prev) => {
+      if (clamped <= 0) {
+        const copy = { ...prev };
+        delete copy[productId];
+        return copy;
+      }
+      return { ...prev, [productId]: clamped };
+    });
+  };
+
+  const handleSaveUsedParts = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!partsJob || savingParts) return;
+    if (selectedPartsSummary.items.length === 0) {
+      toast("অন্তত ১টি ব্যবহৃত পণ্য ও পরিমাণ নির্বাচন করুন");
+      return;
+    }
+    setSavingParts(true);
+    try {
+      const ok = await logServiceJobParts({
+        jobId: partsJob.id,
+        items: selectedPartsSummary.items.map((item) => ({
+          productId: item.productId,
+          qty: item.qty,
+        })),
+      });
+      if (ok) {
+        setPartsJob(null);
+        setPartQtyMap({});
+      }
+    } finally {
+      setSavingParts(false);
+    }
+  };
+
+  const openNotesModal = (job: PosServiceJob) => {
+    setNotesJob(job);
+    setFieldNotesDraft(job.fieldNotes || "");
+    setFieldStatusDraft(job.status);
+  };
+
+  const handleSaveFieldNotes = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!notesJob || savingNotes) return;
+    setSavingNotes(true);
+    try {
+      const ok = await updateServiceJobFieldNotes(
+        notesJob.id,
+        fieldNotesDraft,
+        fieldStatusDraft,
+      );
+      if (ok) {
+        setNotesJob(null);
+      }
+    } finally {
+      setSavingNotes(false);
+    }
   };
 
   const openEditStaffModal = (job: PosServiceJob) => {
@@ -323,21 +445,23 @@ export function ServicingScreen() {
     <div className="dm-stack-md">
       <div className="dm-page-head">
         <div className="dm-page-head-left">
-          <button
-            type="button"
-            aria-label="হোমে ফিরুন"
-            onClick={() => go("/")}
-            className="dm-back-btn"
-            style={{ minWidth: 44, minHeight: 44 }}
-          >
-            <ArrowLeft size={18} aria-hidden="true" />
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              aria-label="হোমে ফিরুন"
+              onClick={() => go("/")}
+              className="dm-back-btn"
+              style={{ minWidth: 44, minHeight: 44 }}
+            >
+              <ArrowLeft size={18} aria-hidden="true" />
+            </button>
+          )}
           <div>
             <h1 className="dm-page-title">সার্ভিসিং মডিউল</h1>
             <p className="dm-page-sub">
-              {currentUser.role === "admin"
-                ? "সকল সার্ভিসিং এন্ট্রি, তারিখ ও সময়, নিয়োজিত স্টাফ, চার্জ এবং বিক্রয়"
-                : `${currentUser.name} — শুধুমাত্র আপনার অ্যাসাইন করা সার্ভিসিং কাজ ও বিক্রয়`}
+              {isAdmin
+                ? "সকল ফিল্ড ও হোম সার্ভিসিং এন্ট্রি, নিয়োজিত স্টাফ, ব্যবহৃত পণ্য এবং বিল"
+                : `${currentUser.name} — শুধুমাত্র আপনার অ্যাসাইন করা ফিল্ড/হোম সার্ভিসিং কাজ`}
             </p>
           </div>
         </div>
@@ -346,28 +470,35 @@ export function ServicingScreen() {
             type="button"
             onClick={() => go("/notifications")}
             className="dm-btn dm-btn-outline"
+            style={{ minHeight: 44 }}
           >
             <Bell size={17} aria-hidden="true" />
             <span>
               নোটিফিকেশন{unreadNotificationsCount > 0 ? ` (${toBn(unreadNotificationsCount)})` : ""}
             </span>
           </button>
-          <button
-            type="button"
-            onClick={() => go("/sales/new")}
-            className="dm-btn dm-btn-soft-emerald"
-          >
-            <ShoppingCart size={17} aria-hidden="true" />
-            <span>বিক্রয় করুন</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setCreateOpen(true)}
-            className="dm-btn dm-btn-primary"
-          >
-            <Plus size={17} aria-hidden="true" />
-            <span>নতুন সার্ভিসিং</span>
-          </button>
+          {isAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={() => go("/sales/new")}
+                className="dm-btn dm-btn-soft-emerald"
+                style={{ minHeight: 44 }}
+              >
+                <ShoppingCart size={17} aria-hidden="true" />
+                <span>বিক্রয় করুন</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(true)}
+                className="dm-btn dm-btn-primary"
+                style={{ minHeight: 44 }}
+              >
+                <Plus size={17} aria-hidden="true" />
+                <span>নতুন সার্ভিসিং</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -484,7 +615,6 @@ export function ServicingScreen() {
             const linkedInvoices = job.linkedInvoiceIds
               .map((id) => invoiceMap.get(id))
               .filter((inv): inv is NonNullable<typeof inv> => Boolean(inv));
-            const linkedSalesTotal = linkedInvoices.reduce((s, inv) => s + inv.total, 0);
             const stMeta = STATUS_META[job.status] || STATUS_META.pending;
             const payMeta = PAY_STATUS_META[job.paymentStatus] || PAY_STATUS_META.due;
 
@@ -606,31 +736,95 @@ export function ServicingScreen() {
                   </div>
                 </div>
 
-                {/* Charge & Linked Sales Metrics */}
+                {/* Charge, Used Parts & Total Bill Metrics */}
                 <div className="dm-order-metrics">
                   <div>
                     <span>সার্ভিস চার্জ</span>
                     <strong>
-                      {job.serviceCharge > 0 ? formatMoneyBn(job.serviceCharge) : "এন্ট্রি বাকি"}
+                      {job.serviceCharge > 0 ? formatMoneyBn(job.serviceCharge) : "৳ ০"}
                     </strong>
                   </div>
                   <div>
-                    <span>পরিশোধিত (বাকি: {formatMoneyBn(job.dueCharge)})</span>
-                    <strong className="dm-text-emerald">
-                      {formatMoneyBn(job.paidCharge)}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>সার্ভিসিং বিক্রয়</span>
+                    <span>
+                      ব্যবহৃত পণ্য ({toBn((job.partsUsed ?? []).reduce((s, p) => s + p.qty, 0))} পিস)
+                    </span>
                     <strong className="dm-text-blue">
-                      {linkedInvoices.length > 0
-                        ? `${formatMoneyBn(linkedSalesTotal)} (${toBn(linkedInvoices.length)}টি)`
-                        : "৳ ০"}
+                      {formatMoneyBn(job.partsTotal ?? 0)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>
+                      মোট বিল (বাকি: {formatMoneyBn(job.dueCharge)})
+                    </span>
+                    <strong className="dm-text-emerald">
+                      {formatMoneyBn((job.serviceCharge || 0) + (job.partsTotal || 0))}
                     </strong>
                   </div>
                 </div>
 
-                {linkedInvoices.length > 0 && (
+                {/* Itemized Parts Used Breakdown (Selling Rate Only) */}
+                {(job.partsUsed?.length ?? 0) > 0 && (
+                  <div
+                    className="dm-card dm-card-pad-sm"
+                    style={{ background: "var(--dm-surface-tint)", borderColor: "var(--dm-border)" }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        marginBottom: 6,
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                      }}
+                    >
+                      <span>ব্যবহৃত পণ্য ও পার্টসের তালিকা</span>
+                      <span className="dm-text-blue">{formatMoneyBn(job.partsTotal ?? 0)}</span>
+                    </div>
+                    <div style={{ display: "grid", gap: 4 }}>
+                      {job.partsUsed!.map((part) => (
+                        <div
+                          key={part.id}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            fontSize: 12.5,
+                            paddingTop: 4,
+                            borderTop: "1px dashed var(--dm-border)",
+                          }}
+                        >
+                          <span style={{ minWidth: 0 }}>
+                            <strong>{part.name}</strong>{" "}
+                            <span className="dm-text-muted">({part.sku})</span> ·{" "}
+                            {toBn(part.qty)} × {formatMoneyBn(part.unitRate)}
+                          </span>
+                          <strong style={{ whiteSpace: "nowrap" }}>
+                            {formatMoneyBn(part.subtotal)}
+                          </strong>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Field Work Notes */}
+                {job.fieldNotes && (
+                  <div
+                    style={{
+                      padding: "8px 10px",
+                      borderRadius: 10,
+                      background: "var(--dm-amber-50, #fffbeb)",
+                      border: "1px solid var(--dm-amber-200, #fde68a)",
+                      fontSize: 12.5,
+                      color: "var(--dm-ink-700)",
+                    }}
+                  >
+                    <strong>ফিল্ড কাজের নোট:</strong> {job.fieldNotes}
+                  </div>
+                )}
+
+                {isAdmin && linkedInvoices.length > 0 && (
                   <div className="dm-chip-list">
                     {linkedInvoices.map((inv) => (
                       <button
@@ -649,29 +843,51 @@ export function ServicingScreen() {
                 )}
 
                 {/* Actions */}
-                <div className="dm-order-foot">
+                <div className="dm-order-foot" style={{ flexWrap: "wrap" }}>
                   <button
                     type="button"
-                    onClick={() => handleSellForService(job)}
-                    className="dm-btn dm-btn-soft-emerald dm-btn-sm"
-                    style={{ minHeight: 44 }}
-                  >
-                    <ShoppingCart size={15} aria-hidden="true" />
-                    <span>বিক্রয় করুন</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openChargeModal(job)}
+                    onClick={() => openPartsModal(job)}
                     className="dm-btn dm-btn-primary dm-btn-sm"
                     style={{ minHeight: 44 }}
                   >
-                    <CheckCircle2 size={15} aria-hidden="true" />
-                    <span>
-                      {job.status === "completed" || job.status === "delivered"
-                        ? "চার্জ ও পেমেন্ট আপডেট"
-                        : "চার্জ এন্ট্রি ও সম্পন্ন"}
-                    </span>
+                    <PackagePlus size={16} aria-hidden="true" />
+                    <span>ব্যবহৃত পণ্য যোগ করুন</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => openNotesModal(job)}
+                    className="dm-btn dm-btn-outline dm-btn-sm"
+                    style={{ minHeight: 44 }}
+                  >
+                    <MessageSquare size={15} aria-hidden="true" />
+                    <span>কাজের নোট</span>
+                  </button>
+                  {isAdmin && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleSellForService(job)}
+                        className="dm-btn dm-btn-soft-emerald dm-btn-sm"
+                        style={{ minHeight: 44 }}
+                      >
+                        <ShoppingCart size={15} aria-hidden="true" />
+                        <span>বিক্রয় করুন</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openChargeModal(job)}
+                        className="dm-btn dm-btn-soft-blue dm-btn-sm"
+                        style={{ minHeight: 44 }}
+                      >
+                        <CheckCircle2 size={15} aria-hidden="true" />
+                        <span>
+                          {job.status === "completed" || job.status === "delivered"
+                            ? "বিল ও পেমেন্ট"
+                            : "সম্পন্ন ও বিল"}
+                        </span>
+                      </button>
+                    </>
+                  )}
                 </div>
               </article>
             );
@@ -679,8 +895,8 @@ export function ServicingScreen() {
         </div>
       )}
 
-      {/* Create Service Job Modal (Mandatory Date & Time + All Required Fields) */}
-      {createOpen && (
+      {/* Create Service Job Modal (Admin-only) */}
+      {isAdmin && createOpen && (
         <div
           className="dm-modal-backdrop"
           role="dialog"
@@ -972,8 +1188,8 @@ export function ServicingScreen() {
         </div>
       )}
 
-      {/* Complete & Charge Entry Modal */}
-      {chargeJob && (
+      {/* Complete & Charge Entry Modal (Admin-only) */}
+      {isAdmin && chargeJob && (
         <div
           className="dm-modal-backdrop"
           role="dialog"
@@ -1003,6 +1219,18 @@ export function ServicingScreen() {
             </div>
 
             <div className="dm-modal-body">
+              {chargeJobPartsTotal > 0 && (
+                <div className="dm-card dm-card-pad-sm" style={{ background: "var(--dm-surface-tint)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13 }}>
+                    <span>ব্যবহৃত পণ্যের মূল্য</span>
+                    <strong className="dm-text-blue">{formatMoneyBn(chargeJobPartsTotal)}</strong>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13.5, marginTop: 4 }}>
+                    <span>মোট বিল (চার্জ + পণ্য)</span>
+                    <strong>{formatMoneyBn(computedGrandTotal)}</strong>
+                  </div>
+                </div>
+              )}
               <div className="dm-form-row-2">
                 <div className="dm-field">
                   <label htmlFor="dm-srv-charge">সার্ভিসিং চার্জ (৳) *</label>
@@ -1314,6 +1542,258 @@ export function ServicingScreen() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Field Servicing: Log Products / Parts Used Modal (Selling Rate Only, Atomic Stock Deduction) */}
+      {partsJob && (
+        <div
+          className="dm-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="ব্যবহৃত পণ্য ও পার্টস যোগ করুন"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !savingParts) setPartsJob(null);
+          }}
+        >
+          <form onSubmit={handleSaveUsedParts} className="dm-modal dm-modal-lg">
+            <div className="dm-modal-head">
+              <div>
+                <h2 className="dm-modal-title">ব্যবহৃত পণ্য ও পার্টস যোগ করুন</h2>
+                <p className="dm-modal-sub">
+                  {partsJob.jobNo} · {partsJob.customerName} ({partsJob.deviceName})
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="বন্ধ করুন"
+                disabled={savingParts}
+                onClick={() => setPartsJob(null)}
+                className="dm-modal-close"
+                style={{ minWidth: 44, minHeight: 44 }}
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="dm-modal-body">
+              <div className="dm-search-box">
+                <Search size={17} className="dm-search-icon" aria-hidden="true" />
+                <input
+                  type="search"
+                  value={partsSearch}
+                  onChange={(e) => setPartsSearch(e.target.value)}
+                  placeholder="পণ্যের নাম বা কোড (SKU) খুঁজুন…"
+                  className="dm-search-input"
+                  style={{ minHeight: 44 }}
+                />
+              </div>
+
+              <div style={{ display: "grid", gap: 8, maxHeight: 320, overflowY: "auto" }}>
+                {filteredPickerProducts.length === 0 ? (
+                  <p className="dm-text-muted" style={{ fontSize: 13, textAlign: "center", padding: 16 }}>
+                    কোনো পণ্য পাওয়া যায়নি
+                  </p>
+                ) : (
+                  filteredPickerProducts.map((prod) => {
+                    const selectedQty = partQtyMap[prod.id] ?? 0;
+                    const outOfStock = prod.paidStock <= 0;
+                    return (
+                      <div
+                        key={prod.id}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                          padding: "10px 12px",
+                          borderRadius: 12,
+                          border: selectedQty > 0 ? "1.5px solid var(--dm-emerald)" : "1px solid var(--dm-border)",
+                          background: selectedQty > 0 ? "var(--dm-emerald-50, #ecfdf5)" : "var(--dm-surface)",
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: "1 1 180px" }}>
+                          <strong style={{ display: "block", fontSize: 14 }}>{prod.name}</strong>
+                          <small className="dm-text-muted" style={{ display: "block", marginTop: 2 }}>
+                            কোড: {prod.sku} · বিক্রয় দর:{" "}
+                            <strong style={{ color: "var(--dm-ink-900)" }}>
+                              {formatMoneyBn(prod.saleRate)}
+                            </strong>
+                            {outOfStock ? " · স্টক শেষ" : ` · উপলব্ধ: ${toBn(prod.paidStock)} ${prod.unit}`}
+                          </small>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <button
+                            type="button"
+                            aria-label={`${prod.name} পরিমাণ কমান`}
+                            disabled={selectedQty <= 0 || savingParts}
+                            onClick={() => setPartQty(prod.id, selectedQty - 1, prod.paidStock)}
+                            className="dm-icon-btn"
+                            style={{ minWidth: 44, minHeight: 44 }}
+                          >
+                            <Minus size={16} aria-hidden="true" />
+                          </button>
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={0}
+                            max={prod.paidStock}
+                            aria-label={`${prod.name} পরিমাণ`}
+                            disabled={outOfStock || savingParts}
+                            value={selectedQty}
+                            onChange={(e) =>
+                              setPartQty(prod.id, Number(e.target.value) || 0, prod.paidStock)
+                            }
+                            className="dm-input"
+                            style={{ width: 64, minHeight: 44, textAlign: "center", padding: "0 6px" }}
+                          />
+                          <button
+                            type="button"
+                            aria-label={`${prod.name} পরিমাণ বাড়ান`}
+                            disabled={outOfStock || selectedQty >= prod.paidStock || savingParts}
+                            onClick={() => setPartQty(prod.id, selectedQty + 1, prod.paidStock)}
+                            className="dm-icon-btn"
+                            style={{ minWidth: 44, minHeight: 44 }}
+                          >
+                            <Plus size={16} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="dm-cart-summary">
+                <div className="dm-summary-row">
+                  <span>নতুন নির্বাচিত পণ্য ({toBn(selectedPartsSummary.items.reduce((s, i) => s + i.qty, 0))} পিস)</span>
+                  <strong className="dm-text-blue">{formatMoneyBn(selectedPartsSummary.subtotal)}</strong>
+                </div>
+                <div className="dm-summary-row">
+                  <span>আগের ব্যবহৃত পণ্য + সার্ভিস চার্জ</span>
+                  <strong>
+                    {formatMoneyBn((partsJob.partsTotal ?? 0) + (partsJob.serviceCharge || 0))}
+                  </strong>
+                </div>
+                <div className="dm-summary-row is-total">
+                  <span>আপডেটকৃত মোট বিল</span>
+                  <strong>
+                    {formatMoneyBn(
+                      (partsJob.serviceCharge || 0) +
+                        (partsJob.partsTotal ?? 0) +
+                        selectedPartsSummary.subtotal,
+                    )}
+                  </strong>
+                </div>
+              </div>
+            </div>
+
+            <div className="dm-modal-foot">
+              <button
+                type="button"
+                disabled={savingParts}
+                onClick={() => setPartsJob(null)}
+                className="dm-btn dm-btn-outline"
+                style={{ minHeight: 44 }}
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={savingParts || selectedPartsSummary.items.length === 0}
+                className="dm-btn dm-btn-primary"
+                style={{ minHeight: 44 }}
+              >
+                {savingParts ? "সংরক্ষণ হচ্ছে…" : "ব্যবহৃত পণ্য সংরক্ষণ করুন"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Field Work Notes & Status Modal */}
+      {notesJob && (
+        <div
+          className="dm-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="ফিল্ড কাজের নোট ও স্ট্যাটাস"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !savingNotes) setNotesJob(null);
+          }}
+        >
+          <form onSubmit={handleSaveFieldNotes} className="dm-modal">
+            <div className="dm-modal-head">
+              <div>
+                <h2 className="dm-modal-title">ফিল্ড কাজের নোট ও অগ্রগতি</h2>
+                <p className="dm-modal-sub">
+                  {notesJob.jobNo} · {notesJob.customerName} ({notesJob.location})
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="বন্ধ করুন"
+                disabled={savingNotes}
+                onClick={() => setNotesJob(null)}
+                className="dm-modal-close"
+                style={{ minWidth: 44, minHeight: 44 }}
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="dm-modal-body">
+              <div className="dm-field">
+                <label htmlFor="dm-field-status">কাজের বর্তমান অবস্থা</label>
+                <select
+                  id="dm-field-status"
+                  value={fieldStatusDraft}
+                  onChange={(e) => setFieldStatusDraft(e.target.value as ServiceJobStatus)}
+                  className="dm-select"
+                  style={{ minHeight: 44 }}
+                >
+                  <option value="pending">পেন্ডিং</option>
+                  <option value="ongoing">চলমান</option>
+                  <option value="completed">সম্পন্ন</option>
+                  <option value="delivered">ডেলিভার্ড</option>
+                </select>
+              </div>
+              <div className="dm-field">
+                <label htmlFor="dm-field-notes">ফিল্ড কাজের বিবরণ / নোট</label>
+                <textarea
+                  id="dm-field-notes"
+                  rows={4}
+                  maxLength={950}
+                  value={fieldNotesDraft}
+                  onChange={(e) => setFieldNotesDraft(e.target.value)}
+                  placeholder="যেমন: ২টি সিসিটিভি ক্যামেরা সেটআপ ও পাওয়ার ক্যাবল পরিবর্তন করা হয়েছে…"
+                  className="dm-input"
+                  style={{ minHeight: 100, paddingTop: 10, paddingBottom: 10 }}
+                />
+              </div>
+            </div>
+
+            <div className="dm-modal-foot">
+              <button
+                type="button"
+                disabled={savingNotes}
+                onClick={() => setNotesJob(null)}
+                className="dm-btn dm-btn-outline"
+                style={{ minHeight: 44 }}
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={savingNotes}
+                className="dm-btn dm-btn-primary"
+                style={{ minHeight: 44 }}
+              >
+                {savingNotes ? "সংরক্ষণ হচ্ছে…" : "আপডেট সংরক্ষণ করুন"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

@@ -1,16 +1,30 @@
-import type { PosAuthUser, PosEmployee, PosUserRole } from "../demos/shared/demoTypes";
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signOut,
+  updatePassword,
+  type User as FirebaseUser,
+} from "firebase/auth";
+import { doc, getDoc, setDoc } from "firebase/firestore";
+import type { PosAuthUser, PosUserRole } from "../demos/shared/demoTypes";
 import { BUSINESS } from "./config";
+import {
+  auth,
+  db,
+  OperationType,
+  handleFirestoreError,
+  sanitizeInternalDomain,
+  testFirestoreConnection,
+  withSecondaryAuth,
+} from "./firebase";
 import { toEnDigits } from "./global";
-import { callPosApi, getSupabaseConfig, type PosApiBaseResponse } from "./supabase";
 
-export const AUTH_PHONE = "01609099713";
-export const AUTH_PASSWORD = "01609099713";
-export const SERVICING_DEPT_PHONE = "01700998877";
-export const SERVICING_DEPT_PASSWORD = "01700998877";
+export const OWNER_PHONE = "01609099713";
+export const INTERNAL_AUTH_DOMAIN = "growdeshit.com";
 
-const AUTH_SESSION_STORAGE_KEY = "bce-pos-auth-session-v1";
 const INVALID_CREDENTIALS_ERROR = "মোবাইল নম্বর বা পাসওয়ার্ড সঠিক নয়। আবার চেষ্টা করুন।";
-const NETWORK_OFFLINE_ERROR = "ইন্টারনেট বা সার্ভার সংযোগ নেই। সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।";
+const NETWORK_OFFLINE_ERROR = "ইন্টারনেট সংযোগ নেই। অনলাইন সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।";
 
 export interface AuthSession {
   token: string;
@@ -18,77 +32,38 @@ export interface AuthSession {
   loggedInAt: string;
 }
 
-// Held in memory and mirrored to sessionStorage (tab-scoped, never localStorage)
-let currentMemorySession: AuthSession | null = null;
-
 export type LoginValidationResult =
   | { ok: true; normalizedPhone: string; user: PosAuthUser; token: string }
   | { ok: false; field: "phone" | "password" | "form"; error: string };
 
-export type SessionCheckResult =
-  | { ok: true; session: AuthSession }
-  | { ok: false; reason: "unauthenticated" | "invalid" | "network" };
-
-interface PosLoginApiResponse extends PosApiBaseResponse {
-  token?: string;
-  user?: PosAuthUser;
+export interface UserProfileDoc {
+  uid: string;
+  name: string;
+  phone: string;
+  role: PosUserRole;
+  staffId?: string;
+  active: boolean;
+  createdAt?: string;
+  passwordUpdatedAt?: string;
 }
 
-interface PosMeApiResponse extends PosApiBaseResponse {
-  user?: PosAuthUser;
-}
-
-function readSessionFromStorage(): AuthSession | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.sessionStorage.getItem(AUTH_SESSION_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<AuthSession> | null;
-    if (
-      !parsed ||
-      typeof parsed.token !== "string" ||
-      !parsed.token.trim() ||
-      !parsed.user ||
-      typeof parsed.user.id !== "string" ||
-      typeof parsed.user.role !== "string"
-    ) {
-      return null;
-    }
-    return {
-      token: parsed.token.trim(),
-      user: parsed.user,
-      loggedInAt: typeof parsed.loggedInAt === "string" ? parsed.loggedInAt : new Date().toISOString(),
-    };
-  } catch {
-    return null;
-  }
-}
-
-function writeSessionToStorage(session: AuthSession | null): void {
-  if (typeof window === "undefined") return;
-  try {
-    if (!session) {
-      window.sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
-    } else {
-      window.sessionStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session));
-    }
-  } catch {
-    // Ignore storage quota or private-mode errors.
-  }
-}
+let currentMemorySession: AuthSession | null = null;
 
 /**
- * Normalizes a Bangladeshi phone number (converts Bengali digits, strips spaces/dashes,
- * and removes optional +88 / 88 / 0088 country code prefix).
+ * Normalizes a Bangladeshi phone number:
+ * 1. Converts Bengali digits (০-৯) to English digits (0-9).
+ * 2. Strips spaces, dashes, parentheses, and non-digit symbols.
+ * 3. Normalizes optional +880 / 00880 / 880 / 88 prefixes into 11-digit local format (01XXXXXXXXX).
  */
 export function normalizePhoneInput(raw: string): string {
-  const digits = toEnDigits(raw).replace(/[\s\-()]+/g, "").trim();
-  if (digits.startsWith("+880")) return `0${digits.slice(4)}`;
-  if (digits.startsWith("+88") && digits.length === 13 && digits[3] === "1") {
-    return `0${digits.slice(3)}`;
-  }
+  const en = toEnDigits(String(raw || "")).trim();
+  const digits = en.replace(/\D+/g, "");
+  if (!digits) return "";
   if (digits.startsWith("00880") && digits.length === 15) return `0${digits.slice(5)}`;
   if (digits.startsWith("880") && digits.length === 13) return `0${digits.slice(3)}`;
+  if (digits.startsWith("88") && digits.length === 12 && digits[2] === "1") {
+    return `0${digits.slice(2)}`;
+  }
   if (/^1[3-9]\d{8}$/.test(digits)) return `0${digits}`;
   return digits;
 }
@@ -97,184 +72,303 @@ export function normalizePhoneInput(raw: string): string {
  * Normalizes password input (trims surrounding whitespace and converts Bengali digits).
  */
 export function normalizePasswordInput(raw: string): string {
-  return toEnDigits(raw).trim();
+  return toEnDigits(String(raw || "")).trim();
 }
 
-export function validateLoginCredentials(
+/**
+ * Silently maps a sanitized mobile number to the hidden internal Firebase Auth email.
+ * NEVER expose this value in UI, staff lists, profiles, or error messages.
+ */
+export function phoneToInternalEmail(rawPhone: string): string {
+  const clean = normalizePhoneInput(rawPhone);
+  if (!clean || clean.length < 10) return "";
+  return `${clean}@${INTERNAL_AUTH_DOMAIN}`;
+}
+
+/**
+ * Extracts a clean digits-only phone number from an internal Firebase Auth email.
+ */
+export function internalEmailToPhone(email: string | null | undefined): string {
+  if (!email) return "";
+  const localPart = email.split("@")[0] ?? "";
+  return normalizePhoneInput(localPart);
+}
+
+/**
+ * Maps Firebase Auth errors to clean Bengali UI messages while guaranteeing
+ * `@growdeshit.com` and raw provider internals are never shown to users.
+ */
+export function mapFirebaseAuthErrorBn(error: unknown): string {
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? String((error as { code?: unknown }).code || "")
+      : "";
+
+  switch (code) {
+    case "auth/invalid-credential":
+    case "auth/user-not-found":
+    case "auth/wrong-password":
+    case "auth/invalid-email":
+      return INVALID_CREDENTIALS_ERROR;
+    case "auth/too-many-requests":
+      return "অনেকবার ভুল চেষ্টা করা হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।";
+    case "auth/network-request-failed":
+      return NETWORK_OFFLINE_ERROR;
+    case "auth/user-disabled":
+      return "এই অ্যাকাউন্টটি নিষ্ক্রিয় করা হয়েছে। অ্যাডমিনের সাথে যোগাযোগ করুন।";
+    case "auth/email-already-in-use":
+      return "এই মোবাইল নম্বর দিয়ে ইতিমধ্যেই একটি অ্যাকাউন্ট তৈরি করা আছে।";
+    case "auth/weak-password":
+      return "পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।";
+    case "auth/requires-recent-login":
+      return "নিরাপত্তার জন্য পুনরায় লগইন করে পাসওয়ার্ড পরিবর্তন করুন।";
+    case "auth/operation-not-allowed":
+      return "ইমেইল/পাসওয়ার্ড লগইন চালু নেই। Firebase Console থেকে সক্রিয় করুন।";
+    default: {
+      const msg = error instanceof Error ? sanitizeInternalDomain(error.message) : "";
+      if (msg.toLowerCase().includes("offline") || msg.toLowerCase().includes("network")) {
+        return NETWORK_OFFLINE_ERROR;
+      }
+      return INVALID_CREDENTIALS_ERROR;
+    }
+  }
+}
+
+/**
+ * Loads the authenticated user's RBAC profile from `users/{uid}`.
+ * If this is the very first login by the shop owner (`01609099713`), automatically
+ * bootstraps their `users/{uid}` admin profile document in Firestore.
+ */
+export async function resolveUserProfile(fbUser: FirebaseUser): Promise<PosAuthUser | null> {
+  const uid = fbUser.uid;
+  const fallbackPhone = internalEmailToPhone(fbUser.email);
+  const profileRef = doc(db, "users", uid);
+
+  let snap;
+  try {
+    snap = await getDoc(profileRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+  }
+
+  if (snap.exists()) {
+    const data = snap.data() as Partial<UserProfileDoc>;
+    if (data.active === false) {
+      return null;
+    }
+    const role: PosUserRole = data.role === "admin" ? "admin" : "staff";
+    return {
+      id: uid,
+      name: data.name || (role === "admin" ? BUSINESS.ownerBn : "স্টাফ"),
+      phone: normalizePhoneInput(data.phone || fallbackPhone),
+      role,
+      staffId: data.staffId || (role !== "admin" ? uid : undefined),
+    };
+  }
+
+  // First-time Owner bootstrap when Admin account is created in Firebase Console
+  if (fallbackPhone === OWNER_PHONE) {
+    const nowIso = new Date().toISOString();
+    const ownerProfile: UserProfileDoc = {
+      uid,
+      name: BUSINESS.ownerBn,
+      phone: OWNER_PHONE,
+      role: "admin",
+      active: true,
+      createdAt: nowIso,
+      passwordUpdatedAt: nowIso,
+    };
+    try {
+      await setDoc(profileRef, ownerProfile);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
+    }
+    return {
+      id: uid,
+      name: ownerProfile.name,
+      phone: ownerProfile.phone,
+      role: "admin",
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Authenticates via Firebase Auth Email/Password ONLY using the hidden
+ * `<sanitized_mobile>@growdeshit.com` mapping. Never uses Google Sign-In.
+ */
+export async function loginWithFirebase(
   phoneInput: string,
   passwordInput: string,
-  employees: readonly PosEmployee[] = [],
-): LoginValidationResult {
+): Promise<LoginValidationResult> {
   const phone = normalizePhoneInput(phoneInput);
   const password = normalizePasswordInput(passwordInput);
 
-  if (!phone) {
-    return { ok: false, field: "phone", error: "মোবাইল নম্বর লিখুন" };
+  if (!phone || phone.length < 10) {
+    return { ok: false, field: "phone", error: "সঠিক মোবাইল নম্বর লিখুন" };
   }
   if (!password) {
     return { ok: false, field: "password", error: "পাসওয়ার্ড লিখুন" };
   }
 
-  if (phone === AUTH_PHONE && password === AUTH_PASSWORD) {
-    return {
-      ok: true,
-      normalizedPhone: phone,
-      token: "local-admin-token",
-      user: {
-        id: "usr-admin",
-        name: BUSINESS.ownerBn,
-        phone,
-        role: "admin",
-      },
-    };
+  const hiddenEmail = phoneToInternalEmail(phone);
+  if (!hiddenEmail) {
+    return { ok: false, field: "phone", error: "সঠিক মোবাইল নম্বর লিখুন" };
   }
 
-  if (phone === SERVICING_DEPT_PHONE && password === SERVICING_DEPT_PASSWORD) {
-    return {
-      ok: true,
-      normalizedPhone: phone,
-      token: "local-servicing-token",
-      user: {
-        id: "emp-servicing",
-        name: "সার্ভিসিং বিভাগ",
-        phone,
-        role: "servicing",
-        staffId: "emp-servicing",
-      },
-    };
-  }
-
-  const matchedEmp = employees.find((e) => normalizePhoneInput(e.phone) === phone);
-  if (matchedEmp && password === phone) {
-    const role: PosUserRole = matchedEmp.roleType === "servicing" ? "servicing" : "staff";
-    return {
-      ok: true,
-      normalizedPhone: phone,
-      token: `local-staff-token-${matchedEmp.id}`,
-      user: {
-        id: matchedEmp.id,
-        name: matchedEmp.name,
-        phone,
-        role,
-        staffId: matchedEmp.id,
-      },
-    };
-  }
-
-  return {
-    ok: false,
-    field: "form",
-    error: INVALID_CREDENTIALS_ERROR,
-  };
-}
-
-async function loginViaExpressFallback(
-  phone: string,
-  password: string,
-  fetchFn: typeof fetch,
-): Promise<LoginValidationResult> {
   try {
-    const response = await fetchFn("/api/auth/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ phone, password }),
-    });
-    const rawText = await response.text();
-    let data: PosLoginApiResponse | null = null;
-    try {
-      data = rawText ? (JSON.parse(rawText) as PosLoginApiResponse) : null;
-    } catch {
-      return { ok: false, field: "form", error: NETWORK_OFFLINE_ERROR };
-    }
-
-    if (!data || typeof data !== "object") {
-      return { ok: false, field: "form", error: NETWORK_OFFLINE_ERROR };
-    }
-
-    if (!response.ok || !data.ok || !data.user || !data.token) {
+    const credential = await signInWithEmailAndPassword(auth, hiddenEmail, password);
+    const profile = await resolveUserProfile(credential.user);
+    if (!profile) {
+      await signOut(auth).catch(() => {});
       return {
         ok: false,
-        field: data.field || "form",
-        error: data.error || INVALID_CREDENTIALS_ERROR,
+        field: "form",
+        error: "এই অ্যাকাউন্টটি নিষ্ক্রিয় বা অনুমোদিত নয়। অ্যাডমিনের সাথে যোগাযোগ করুন।",
       };
     }
 
+    const token = await credential.user.getIdToken();
+    saveAuthSession(profile, token);
+
     return {
       ok: true,
-      normalizedPhone: normalizePhoneInput(data.user.phone || phone),
-      user: data.user,
-      token: String(data.token),
+      normalizedPhone: profile.phone,
+      user: profile,
+      token,
     };
-  } catch {
+  } catch (error) {
     return {
       ok: false,
       field: "form",
-      error: NETWORK_OFFLINE_ERROR,
+      error: mapFirebaseAuthErrorBn(error),
     };
   }
 }
 
-export async function loginWithServer(
-  phoneInput: string,
-  passwordInput: string,
-  options: { fetchImpl?: typeof fetch } = {},
-): Promise<LoginValidationResult> {
-  const phone = normalizePhoneInput(phoneInput);
-  const password = normalizePasswordInput(passwordInput);
+/**
+ * Provisions a new Field Staff Firebase Auth account using an isolated
+ * secondary Firebase App instance so the logged-in Admin stays signed in.
+ */
+export async function provisionStaffFirebaseAccount(input: {
+  name: string;
+  phone: string;
+  password: string;
+  roleType?: "staff";
+  staffId?: string;
+}): Promise<{ ok: true; uid: string; phone: string } | { ok: false; error: string }> {
+  const cleanPhone = normalizePhoneInput(input.phone);
+  const cleanPassword = normalizePasswordInput(input.password);
 
-  if (!phone) {
-    return { ok: false, field: "phone", error: "মোবাইল নম্বর লিখুন" };
+  if (!cleanPhone || cleanPhone.length < 10) {
+    return { ok: false, error: "সঠিক মোবাইল নম্বর লিখুন" };
   }
-  if (!password) {
-    return { ok: false, field: "password", error: "পাসওয়ার্ড লিখুন" };
+  if (cleanPassword.length < 6) {
+    return { ok: false, error: "পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে" };
   }
 
-  const fetchFn = options.fetchImpl ?? globalThis.fetch;
-  const supabaseConfig = getSupabaseConfig();
+  const hiddenEmail = phoneToInternalEmail(cleanPhone);
+  try {
+    const newUid = await withSecondaryAuth(async (secondaryAuth) => {
+      const cred = await createUserWithEmailAndPassword(secondaryAuth, hiddenEmail, cleanPassword);
+      return cred.user.uid;
+    });
 
-  if (supabaseConfig.isConfigured) {
-    const supaRes = await callPosApi<PosLoginApiResponse>(
-      "login",
-      { phone, password },
-      { fetchImpl: fetchFn },
-    );
+    const nowIso = new Date().toISOString();
+    const profile: UserProfileDoc = {
+      uid: newUid,
+      name: input.name.trim(),
+      phone: cleanPhone,
+      role: "staff",
+      staffId: input.staffId || newUid,
+      active: true,
+      createdAt: nowIso,
+      passwordUpdatedAt: nowIso,
+    };
 
-    if (supaRes.transportOk) {
-      if (supaRes.httpOk && supaRes.data.ok && supaRes.data.user && supaRes.data.token) {
-        return {
-          ok: true,
-          normalizedPhone: normalizePhoneInput(supaRes.data.user.phone || phone),
-          user: supaRes.data.user,
-          token: String(supaRes.data.token),
-        };
-      }
-      // Supabase rejected the login attempt — never fall back to local credentials
-      return {
-        ok: false,
-        field: supaRes.data.field || "form",
-        error: supaRes.data.error || INVALID_CREDENTIALS_ERROR,
-      };
+    try {
+      await setDoc(doc(db, "users", newUid), profile);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${newUid}`);
     }
+
+    return { ok: true, uid: newUid, phone: cleanPhone };
+  } catch (error) {
+    return { ok: false, error: mapFirebaseAuthErrorBn(error) };
+  }
+}
+
+/**
+ * Updates the currently signed-in Admin's own Firebase Auth password.
+ */
+export async function updateCurrentAdminPassword(
+  newPassword: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const cleanPassword = normalizePasswordInput(newPassword);
+  if (cleanPassword.length < 6) {
+    return { ok: false, error: "নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে" };
+  }
+  const currentFbUser = auth.currentUser;
+  if (!currentFbUser) {
+    return { ok: false, error: "সেশন পাওয়া যায়নি। অনুগ্রহ করে পুনরায় লগইন করুন।" };
   }
 
-  // Only reached when Supabase is unreachable or unconfigured
-  if (typeof fetchFn === "function") {
-    return loginViaExpressFallback(phone, password, fetchFn);
+  try {
+    await updatePassword(currentFbUser, cleanPassword);
+    const nowIso = new Date().toISOString();
+    const profileRef = doc(db, "users", currentFbUser.uid);
+    const existing = await getDoc(profileRef);
+    if (existing.exists()) {
+      await setDoc(
+        profileRef,
+        {
+          ...existing.data(),
+          passwordUpdatedAt: nowIso,
+        },
+        { merge: true },
+      );
+    }
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: mapFirebaseAuthErrorBn(error) };
   }
+}
 
-  return {
-    ok: false,
-    field: "form",
-    error: NETWORK_OFFLINE_ERROR,
-  };
+/**
+ * Subscribes to Firebase Auth session changes and resolves Firestore `users/{uid}`.
+ */
+export function subscribeAuthSession(
+  onChange: (state: { loading: boolean; session: AuthSession | null }) => void,
+): () => void {
+  void testFirestoreConnection();
+
+  return onAuthStateChanged(auth, async (fbUser) => {
+    if (!fbUser) {
+      clearLocalAuthSession();
+      onChange({ loading: false, session: null });
+      return;
+    }
+
+    try {
+      const profile = await resolveUserProfile(fbUser);
+      if (!profile) {
+        await signOut(auth).catch(() => {});
+        clearLocalAuthSession();
+        onChange({ loading: false, session: null });
+        return;
+      }
+      const token = await fbUser.getIdToken();
+      const session = saveAuthSession(profile, token);
+      onChange({ loading: false, session });
+    } catch {
+      clearLocalAuthSession();
+      onChange({ loading: false, session: null });
+    }
+  });
 }
 
 export function loadAuthSession(): AuthSession | null {
-  if (currentMemorySession) return currentMemorySession;
-  const stored = readSessionFromStorage();
-  if (stored) {
-    currentMemorySession = stored;
-  }
   return currentMemorySession;
 }
 
@@ -289,117 +383,43 @@ export function saveAuthSession(user: PosAuthUser, token: string): AuthSession {
     loggedInAt: new Date().toISOString(),
   };
   currentMemorySession = session;
-  writeSessionToStorage(session);
   return session;
 }
 
 export function clearLocalAuthSession(): void {
   currentMemorySession = null;
-  writeSessionToStorage(null);
 }
 
-export function clearAuthSession(options: { fetchImpl?: typeof fetch } = {}): void {
-  const token = loadAuthSession()?.token;
+export async function logoutFromFirebase(): Promise<void> {
   clearLocalAuthSession();
-
-  if (!token || token.startsWith("local-")) return;
-
-  const fetchFn = options.fetchImpl ?? globalThis.fetch;
-  if (typeof fetchFn !== "function") return;
-
-  const supabaseConfig = getSupabaseConfig();
-  if (supabaseConfig.isConfigured) {
-    callPosApi("logout", {}, { token, fetchImpl: fetchFn }).catch(() => {});
-  }
+  await signOut(auth).catch(() => {});
 }
 
-export async function checkAuthSession(
-  options: { fetchImpl?: typeof fetch } = {},
-): Promise<SessionCheckResult> {
-  const session = loadAuthSession();
-  if (!session?.token) {
-    return { ok: false, reason: "unauthenticated" };
-  }
-
-  const fetchFn = options.fetchImpl ?? globalThis.fetch;
-  const supabaseConfig = getSupabaseConfig();
-
-  if (supabaseConfig.isConfigured) {
-    const res = await callPosApi<PosMeApiResponse>(
-      "me",
-      {},
-      { token: session.token, fetchImpl: fetchFn },
-    );
-
-    if (res.transportOk) {
-      if (res.httpOk && res.data.ok && res.data.user) {
-        const refreshed = saveAuthSession(res.data.user, session.token);
-        return { ok: true, session: refreshed };
-      }
-      clearLocalAuthSession();
-      return { ok: false, reason: "invalid" };
-    }
-  }
-
-  if (typeof fetchFn === "function") {
-    try {
-      const response = await fetchFn("/api/auth/me", {
-        method: "GET",
-        headers: { Authorization: `Bearer ${session.token}` },
-      });
-      if (response.status === 401 || response.status === 403) {
-        clearLocalAuthSession();
-        return { ok: false, reason: "invalid" };
-      }
-      if (response.ok) {
-        const data = (await response.json()) as PosMeApiResponse;
-        if (data.ok && data.user) {
-          const refreshed = saveAuthSession(data.user, session.token);
-          return { ok: true, session: refreshed };
-        }
-        clearLocalAuthSession();
-        return { ok: false, reason: "invalid" };
-      }
-    } catch {
-      return { ok: false, reason: "network" };
-    }
-  }
-
-  return { ok: false, reason: "network" };
-}
-
-export function getAuthToken(): string | null {
-  return loadAuthSession()?.token ?? null;
-}
-
-export function getAuthHeaders(): Record<string, string> {
-  const token = getAuthToken();
-  if (!token) return {};
-  return {
-    Authorization: `Bearer ${token}`,
-  };
+/**
+ * Returns the default landing route for each role:
+ * - admin -> "/" (Dashboard)
+ * - staff -> "/servicing" (Assigned field/home-visit servicing jobs)
+ */
+export function getDefaultRouteForRole(role: PosUserRole): string {
+  return role === "admin" ? "/" : "/servicing";
 }
 
 export function isRouteAllowedForRole(subPath: string, role: PosUserRole): boolean {
   const clean = resolveRetailPosSubPath(subPath);
   if (role === "admin") return true;
 
-  // Routes allowed for Servicing Department & Staff
-  const allowedPrefixes = [
-    "/",
-    "/servicing",
-    "/notifications",
-    "/sales",
-    "/sales/new",
-    "/customers",
-    "/stock",
-    "/more",
-  ];
-
-  if (clean === "/") return true;
+  // Strict 2-role RBAC: Field Staff can access ONLY Servicing and Notifications
+  const allowedPrefixes = ["/servicing", "/notifications"];
   return allowedPrefixes.some(
-    (prefix) => prefix !== "/" && (clean === prefix || clean.startsWith(`${prefix}/`)),
+    (prefix) => clean === prefix || clean.startsWith(`${prefix}/`),
   );
+}
+
+/**
+ * Strict 2-role RBAC: ONLY Admin can view/edit Stock, purchase prices, and stock valuation.
+ */
+export function canEditStockForRole(role: PosUserRole): boolean {
+  return role === "admin";
 }
 
 /**

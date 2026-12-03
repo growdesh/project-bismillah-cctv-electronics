@@ -1,87 +1,101 @@
-# Grow Desh IT website
+# বিসমিল্লাহ সিসিটিভি এন্ড ইলেকট্রনিক্স (PRJ-104) — POS & Servicing Software
 
-React, TypeScript and Vite marketing website for `growdeshit.com`. The public site helps visitors understand services, see software work and request a quote. Interactive demos use sample data and open from software cards and landing pages.
+Production Retail, Wholesale & Servicing POS Management Software for **বিসমিল্লাহ সিসিটিভি এন্ড ইলেকট্রনিক্স** (Bismillah CCTV & Electronics), deployed at `bismillah-cctv-electronics.growdeshit.com` and powered by React, TypeScript, Vite, installable PWA shell, Firebase Authentication, and Cloud Firestore.
 
-## Skills for website work
+## Business Identity & Domain
 
-- In the Grow Desh IT workspace, read the [workspace skill instructions](../AGENTS.md). Browser UI, React, CSS, accessibility and loading changes start with [`modern-web-guidance`](../.agents/skills/modern-web-guidance/SKILL.md). Search and retrieve the relevant guidance with Node.js 22 before editing.
-- Use `imagegen` when available for requested ads, photos or illustrations. Software previews should use screenshots of the actual demo. Follow the Open Graph workflow below for demo landing pages.
-- For a bug, reproduce the problem and inspect its cause before editing. For a UI change, verify mobile and desktop layouts and exercise any affected CTA or demo entry action.
+- **Shop Name (BN / EN):** বিসমিল্লাহ সিসিটিভি এন্ড ইলেকট্রনিক্স / Bismillah CCTV & Electronics
+- **Project Code / Shop Code:** `PRJ-104` / `BCE-01`
+- **Owner / Primary Admin:** মোঃ তারিকুল ইসলাম (মামুন) — Mobile: `01609099713`
+- **Core Business Verticals:**
+  1. Retail & Wholesale POS sales for CCTV, electronics, and Akij Group lighting (`BCE-xxx` SKUs)
+  2. Servicing & Repair Center job intake, technician assignment, status tracking, and delivery billing
+  3. Inventory & Stock Management with per-item purchase/sale pricing and valuation
+  4. Customer Due & Supplier Payables Ledgers
+  5. Staff Accounts, Role Access, Salary Ledgers, Expense Tracking, Notifications, and P&L / Cashflow Reports
 
-## Start here
+## Firebase Architecture (Spark Free-Tier Safe, Online-Only)
 
-| Change | Files |
+- **Provisioned Firebase Config:** `firebase-applet-config.json` (project `music-emon`, dedicated Firestore database `ai-studio-project104bismil-ec597c45-9688-4c96-a891-7f5d873e93b6` in `asia-south1`).
+- **Client SDK Initialization:** `src/lib/firebase.ts` imports `firebase-applet-config.json` (no external `.env` required) and initializes Firestore with `memoryLocalCache()` (`online-only`) targeting `firebaseConfig.firestoreDatabaseId`.
+- **Offline & Push Policy:**
+  - **NO** IndexedDB offline Firestore persistence (`persistentLocalCache` / offline sync queues are forbidden).
+  - **NO** Firebase Cloud Messaging (FCM) push notifications.
+  - **KEEP** the installable PWA shell (`vite-plugin-pwa`, manifest, icons, install prompt, and offline banner).
+- **Spark Read Optimization:**
+  - Store shop metadata, invoice sequences, categories, and companies in a single compact document (`app_config/main`) rather than per-key documents.
+  - Use on-demand date-scoped queries (`getDocs` with `limit`) for `sales`, `purchases`, `serviceJobs`, `expenses`, `salaryPayments`, `ledgerEntries`, and `notifications` instead of permanent full-collection `onSnapshot` listeners.
+  - Support manual/on-demand cleanup (`cleanupExpiredFirestoreRecords`) for notifications older than 30 days and settled operational records older than 180 days, plus JSON backup export (`downloadPosBackupJson`).
+
+## Authentication & Role-Based Access Control (RBAC)
+
+- **Auth Method:** Firebase **Email/Password ONLY**. **NEVER** enable or add Google Sign-In (`GoogleAuthProvider`, `signInWithPopup`, `signInWithRedirect`) anywhere in the codebase.
+- **Hidden-Domain Mobile Login (`src/lib/auth.ts`, `src/components/LoginPage.tsx`):**
+  - Login-only UI (no public self-signup) showing **ONLY** `মোবাইল নম্বর` and `পাসওয়ার্ড`.
+  - Normalize Bengali digits (`০-৯`) → English (`0-9`), strip non-digits and `+88`/`880`/`00880` country prefixes, and silently map to `<11-digit-mobile>@growdeshit.com`.
+  - **NEVER** display an email input or leak `@growdeshit.com` in any UI copy, alert, toast, or error message.
+- **Roles (`users/{uid}`) — Strict 2-Role RBAC (`admin` & `staff` ONLY):**
+  - `admin` — Full access across Dashboard, POS, Servicing (creates & assigns jobs to `staff`, settles bills), Stock (including purchase prices, `মোট ক্রয়মূল্য`, and `এডিট` modal), Purchases, Suppliers, Customers, Expenses, Staff provisioning, Reports, and System controls.
+  - `staff` — Field / home-visit servicing technicians. Default landing route is `/servicing`. Can access **ONLY** `/servicing` (explicitly assigned jobs) and `/notifications`; all other routes (including `/stock`, `/`, `/sales*`, `/customers`, `/purchases`, `/suppliers`, `/reports`, `/staff`, `/settings`) are hidden from navigation and redirect to `/servicing`. Inside an assigned job, `staff` can update status, add `fieldNotes`, and log `partsUsed` (showing only name, SKU, selling rate, and qty — never `purchaseRate` or Stock valuation), which atomically updates the job bill (`serviceCharge + partsTotal`) and decrements `products/{sku}.paidStock`.
+- **Staff Provisioning:** Always create new `staff` Firebase Auth accounts using the isolated secondary Firebase App helper (`withSecondaryAuth` in `src/lib/firebase.ts`) with an explicit password (`>= 6` characters) so the signed-in Admin session is never replaced. Never use weak `phone === password` defaults.
+- **Security Rules (`firestore.rules`):** Default-deny catch-all, separated `allow list` vs single-doc `isValidId()` checks, strict 2-role `admin`/`staff` RBAC enforcement, Admin-only `serviceJobs` creation and Stock management, `staff` `paidStock`-decrement-only updates on `products`, owner bootstrap (`01609099713@growdeshit.com`), and record-level isolation on `serviceJobs` and `notifications`.
+
+## Inventory, Stock Editing & Initial Clean-Start Seed
+
+- **Stock Edit Modal (`src/demos/shared/screens/LedgerListScreens.tsx`):**
+  - Restricted strictly to **`admin`** (`canEditStockForRole`). `staff` cannot view or route to Stock.
+  - Every desktop table row and mobile stock card renders an `এডিট` button (`>= 44px` height, pencil icon) opening a pre-filled 7-field modal:
+    1. `পণ্যের নাম` (name)
+    2. `পণ্য কোড / SKU` (code)
+    3. `কোম্পানি / ব্র্যান্ড` (company)
+    4. `ক্যাটাগরি / শাখা` (category)
+    5. `ক্রয় দর (৳)` (purchaseRate)
+    6. `বিক্রয় দর (৳)` (saleRate)
+    7. `স্টক পরিমাণ (পিস)` (stock)
+  - Persists directly to Firestore, recalculates `মোট ক্রয়মূল্য`, and displays toast `পণ্যের তথ্য আপডেট হয়েছে`.
+- **Idempotent 4-Product Clean-Start Seed (`src/demos/retail-pos/seed.ts`, `src/lib/firestoreStore.ts`):**
+  - Deterministic Firestore doc IDs match each product's SKU (`BCE-104`, `BCE-103`, `BCE-102`, `BCE-101`).
+  - Zero dummy sales, invoices, customers, suppliers, expenses, or staff balances.
+  - Category: `বিসমিল্লাহ সিসিটিভি এন্ড ইলেকট্রনিক্স` | Company: `আকিজ গ্রুপ` | Unit: `পিস`
+
+| SKU | পণ্যের নাম | ক্রয় দর (৳) | বিক্রয় দর (৳) | স্টক (পিস) | মোট ক্রয়মূল্য (৳) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `BCE-104` | আকিজ ১৮ওয়াড প্যানেল লাইট | 630 | 120 | 20 | 12,600 |
+| `BCE-103` | আকিজ ১৮ ওয়াড ইমারজেন্সী | 675 | 900 | 3 | 2,025 |
+| `BCE-102` | আকিজ ১২ওয়াড লাইট ইমারজেন্সী | 580 | 750 | 4 | 2,320 |
+| `BCE-101` | আকিজ ১২ওয়াড প্যানেল লাইট | 481 | 600 | 6 | 2,886 |
+| **মোট** | **৪টি পণ্য** | — | — | **33 পিস** | **৳ 19,831** |
+
+## UI, Locale & Formatting Standards
+
+- **Language:** Bengali-first UI (`lang="bn"`) using self-hosted Noto Sans Bengali fonts (`public/demos/shared/fonts/`).
+- **Currency & Timezone:** Bangladeshi Taka (`৳`, BDT) and `Asia/Dhaka` (`UTC+06:00`), formatted as `dd/mm/yy HH:mm` or `DD/MM/YYYY`.
+- **Mobile Ergonomics:** Keep all primary touch controls and buttons at least `44px` tall. Maintain responsive desktop tables and mobile card stacks across 320px–1440px viewports.
+
+## Key Files
+
+| Purpose | File Path |
 | --- | --- |
-| Home services, pricing and conversion copy | `src/pages/Home.tsx`, `src/styles/home.css` |
-| Contact details and WhatsApp messages | `src/lib/config.ts`, `src/lib/wa.ts` |
-| Public navigation | `src/components/Header.tsx`, `src/components/Footer.tsx` |
-| Portfolio layout and card actions | `src/pages/Portfolio.tsx`, `src/components/ProductCard.tsx`, `src/components/ProductDemoButton.tsx`, `src/styles/portfolio.css` |
-| Software content and screenshots | `src/demos/<slug>/product.ts`, `public/demos/<slug>/screenshots/` |
-| Reusable software landing page | `src/demos/shared/ProductLanding.tsx`, `src/components/ProductScreenshotSlider.tsx`, `src/styles/product.css` |
-| Site routing and SEO | `src/App.tsx`, `src/lib/router.tsx`, `src/data/marketingRoutes.ts`, `src/components/Seo.tsx`, `scripts/prerender-routes.mjs`, `vercel.json` |
-| Quote form, UTM attribution and tracking | `src/components/LeadForm.tsx`, `src/lib/leads.ts`, `src/lib/attribution.ts`, `src/lib/pixel.ts` |
-| Interactive demo entry and screens | `src/demos/<slug>/Demo.tsx`, `src/demos/shared/`, [demo guide](src/demos/demo.md) |
-| Demo data, capabilities and behavior | `src/demos/<slug>/seed.ts`, `src/demos/<slug>/Demo.tsx`, `src/demos/shared/demoStore.tsx` |
+| Firebase SDK config & secondary auth | `src/lib/firebase.ts` |
+| Firestore data access, seeding & cleanup | `src/lib/firestoreStore.ts` |
+| Firestore security rules & blueprint | `firestore.rules`, `firebase-blueprint.json` |
+| Auth, phone normalization & RBAC | `src/lib/auth.ts`, `src/lib/auth.test.ts` |
+| POS pricing engine | `src/lib/posPricing.ts`, `src/lib/posPricing.test.ts` |
+| Clean-start seed definitions | `src/demos/retail-pos/seed.ts` |
+| Application state provider | `src/demos/shared/demoStore.tsx`, `src/demos/shared/demoTypes.ts` |
+| Login screen | `src/components/LoginPage.tsx` |
+| Stock & ledger screens (with Edit modal) | `src/demos/shared/screens/LedgerListScreens.tsx` |
+| Staff provisioning screen | `src/demos/shared/screens/StaffScreen.tsx` |
+| System seed, backup & cleanup screen | `src/demos/shared/screens/SystemScreens.tsx` |
+| Dev/static Express SPA server | `server.ts` |
+| Vercel SPA rewrite config | `vercel.json` |
 
-Use the active project's files. Treat any legacy standalone dealership app as a read-only reference. Agro/Khamar is a separate application.
-
-## Public pages and conversion
-
-- `/` leads with custom software and website development, both starting at ৳৪,৯৯০. Keep the hero image-free and the page copy and quote options service-focused. Link to `/portfolio` for individual products, screenshots and demos. Services have their own WhatsApp quote messages. The Home quote form lives at `/#contact`.
-- `/portfolio` features three interactive packages. The package links across the top open the matching software landing pages. The cards offer **বিস্তারিত দেখুন** and **ডেমো দেখুন**.
-- The featured software landing routes are `/dealership-management`, `/retail-pos` and `/wholesale-management`. Keep their copy concise and show the main mobile screens in a slider. `/agro-management` is a separate landing page outside the portfolio.
-- Reuse `ProductDemoButton` on the portfolio and software landing pages. For Dealership, it must open the role picker on the current page and wait for Admin, SR, or DSR selection before navigating. Retail POS and Wholesale open directly. Keep demo URLs out of the main navigation and sitemap, and keep demo roots noindex. Populate demos with sample data only.
-- Keep the brand **Grow Desh IT** and use the contact constants in `src/lib/config.ts`. The demo dealer code is `GDI-01`. Keep legacy references such as `bondhu`, `code bondhu`, `BondhuPOS`, `01798388388`, `CBD-01` and `khamari` out of customer-facing content.
-- The existing one-time starting price is ৳৪,৯৯০. Home should display only the configured starting price. Keep separate-cost and third-party charge copy off marketing pages and demos. Use `SITE.startingPriceBn` and keep `GLOBAL_POLICY` and SEO copy aligned if the company changes its pricing. Do not reintroduce ৳৭,৯৯০, ৳৮,৯৯০ or ৳১৪,৯৯০.
-- Keep Bengali copy concrete and mobile controls at least 44px tall. Use plain CSS, the existing theme tokens and self-hosted Noto Sans Bengali. Keep demo styles scoped to the demo shells.
-
-## Demo folders and public assets
-
-- Put reusable runtime code, screens and the landing template in `src/demos/shared/`. Put files used only by one product in `src/demos/<slug>/`, including `Landing.tsx`, `product.ts`, `Demo.tsx`, `seed.ts` and `demo.md`. The per-demo guide records URLs, roles or capabilities, data, and how to verify the software.
-- Put shared logos, fonts and reusable files in `public/demos/shared/`. Give each product its own `public/demos/<slug>/` with a desktop cover, mobile screenshots under `screenshots/mobile/` and its `og.jpg`. A product should use its own images or the shared assets. The portfolio can show a cover for each package.
-- The three packages are `retail-pos`, `wholesale-management` and `dealership-management`. Keep the global demo-mode and role toolbars out of all software workspaces. The Dealership entry button opens the three-role picker. The field profile can reopen the same picker under **আরও**.
-- Register new package metadata in `src/data/products.ts`. For an interactive package, also add its mode to `src/lib/global.ts`, its landing and lazy demo component to `src/App.tsx`, and its prerender route and verification coverage.
-- **Create a dedicated 1200 × 630 Open Graph image for every demo landing page.** Arrange exactly three distinct, readable mobile screenshots of that software. Place the largest screenshot in the center and one smaller screenshot on each side. Include the **Grow Desh IT** brand, **ডেমো দেখুন** and the visible WhatsApp number **01806476652**. Use `public/demos/<slug>/og.jpg`, set the product's `seo.image`, and verify the absolute image URL in `og:image` and `twitter:image`. Run `node scripts/capture-shots.mjs http://localhost:3200` against a running website to refresh screenshots and OG images. Pass `--og-only` to regenerate the OG images from the existing mobile screenshots. Check that each composition meets these requirements before publishing.
-- Read [the demo guide](src/demos/demo.md) before changing demo routes, seeds, roles, landings or images.
-
-## Client demo links and behavior
-
-Use the matching production origin when sharing these paths.
-
-| Software | Client path |
-| --- | --- |
-| Retail POS | `/demo/retail-pos` |
-| Wholesale | `/demo/wholesale` |
-| Dealership role picker | `/demo/dealership` |
-| Dealership Admin, SR or DSR | `/demo/dealership?role=admin`, `?role=sr`, `?role=dsr` on the same path. SR and DSR can include `&staff=<id>`. |
-| Agro/Khamar | Share the verified deployment URL for the separate app, or arrange a walkthrough. |
-
-Every in-app exit or logout action must return the visitor to that demo's software landing page. Retail POS returns to `/retail-pos`, Wholesale to `/wholesale-management`, and all Dealership roles (Admin, SR and DSR) to `/dealership-management`. When running on a standalone demo origin, use the corresponding landing URL on `https://growdeshit.com`. Verify this from both the demo home and a nested screen.
-
-Each package loads its own demo entry and shares the office engine. The demo store persists sample changes to `localStorage["gd-demo-v1:<mode>"]`. Reset restores seed data for the current mode. Retail has 9 sidebar modules, Wholesale adds suppliers and has 10, and Dealership adds deliveries, field team and paid/free stock. The secondary dealership organization hides deliveries and field team. Field entry and navigation preserve the selected role and staff query parameters. Standalone builds open the configured package at `/`.
-
-## Leads and analytics
-
-`LeadForm` normalizes Bengali digits and Bangladeshi mobile numbers, keeps a local copy with attribution in `gd-leads`, and prepares a WhatsApp message for the visitor to open and send. The lead endpoint and Meta Pixel are deferred. Add them only when requested. The default integration settings live in `src/lib/config.ts`.
-
-## Build and verify
-
-Use Node 22. On this machine it is available at `/home/emon/.nvm/versions/node/v22.23.2/bin`.
+## Commands & Verification
 
 ```sh
 npm run dev
 npm run typecheck
+npm run lint
 npm run build
-npm run build:all-demos
-npm run preview
-LANDING_URL=http://localhost:3200 npm run verify
+npx tsx --test src/lib/auth.test.ts src/lib/posPricing.test.ts
 ```
-
-The website builds to `dist/`. Static route heads and `sitemap.xml` come from `scripts/prerender-routes.mjs`. Standalone builds land in `dist-demos/<mode>/`. Edit source files and rebuild artifacts. The verification script covers public navigation, 320–1440px layouts, demo-link visibility, product CTAs, quote handling and interactive demo roles. Pass a temporary path after `npm run verify --` to choose the screenshot directory.
-
-## GitHub and Hostinger deployment
-
-- Production source is [`growdesh/growdeshit-website`](https://github.com/growdesh/growdeshit-website), branch `main`. A push to `main` triggers the live site rebuild and redeploy when the Hostinger Web App is connected to this repository and branch with automatic deployment enabled.
-- In Hostinger hPanel, use the Node.js Web App GitHub integration for this React/Vite project. Select the repository root, Node.js 22, build command `npm run build`, and output directory `dist`. Hostinger builds the site from committed source. [Hostinger deployment guide](https://www.hostinger.com/support/how-to-deploy-a-nodejs-website-in-hostinger/)
-- **No environment variables are required.** Leave **Environment variables** empty in hPanel. The standard build uses `https://growdeshit.com` and includes the website and client demo routes. Standalone builds select their mode through the npm scripts.
-- Run the local build before pushing. After pushing, check **Deployments** in hPanel for the latest `main` commit and verify the live home, `/portfolio`, a software landing page and a direct demo link.

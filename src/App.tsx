@@ -4,42 +4,23 @@ import { OfflineIndicator } from "./components/OfflineIndicator";
 import RetailPosDemo from "./demos/retail-pos/Demo";
 import type { PosAuthUser } from "./demos/shared/demoTypes";
 import {
-  checkAuthSession,
-  clearAuthSession,
-  loadAuthSession,
+  logoutFromFirebase,
   saveAuthSession,
+  subscribeAuthSession,
   type AuthSession,
 } from "./lib/auth";
 import { navigate } from "./lib/router";
 
 export default function App() {
-  const [session, setSession] = useState<AuthSession | null>(() => loadAuthSession());
-  const [checkingSession, setCheckingSession] = useState<boolean>(() => Boolean(loadAuthSession()));
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [checkingSession, setCheckingSession] = useState<boolean>(true);
 
   useEffect(() => {
-    const initial = loadAuthSession();
-    if (!initial) {
-      setCheckingSession(false);
-      return;
-    }
-
-    let cancelled = false;
-    checkAuthSession()
-      .then((res) => {
-        if (cancelled) return;
-        if (res.ok) {
-          setSession(res.session);
-        } else if (res.reason === "invalid" || res.reason === "unauthenticated") {
-          setSession(null);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setCheckingSession(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
+    const unsubscribe = subscribeAuthSession(({ loading, session: nextSession }) => {
+      setSession(nextSession);
+      setCheckingSession(loading);
+    });
+    return unsubscribe;
   }, []);
 
   const handleLoginSuccess = useCallback((user: PosAuthUser, token: string) => {
@@ -50,10 +31,11 @@ export default function App() {
   }, []);
 
   const handleLogout = useCallback(() => {
-    clearAuthSession();
-    setSession(null);
-    setCheckingSession(false);
-    navigate("/", { replace: true });
+    void logoutFromFirebase().finally(() => {
+      setSession(null);
+      setCheckingSession(false);
+      navigate("/", { replace: true });
+    });
   }, []);
 
   return (

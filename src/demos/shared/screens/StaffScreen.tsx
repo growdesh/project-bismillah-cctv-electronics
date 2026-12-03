@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { normalizePasswordInput, normalizePhoneInput, SERVICING_DEPT_PHONE } from "../../../lib/auth";
+import { normalizePasswordInput, normalizePhoneInput } from "../../../lib/auth";
 import {
   formatDateBn,
   formatMoneyBn,
@@ -71,11 +71,13 @@ export function StaffScreen() {
   const [addOpen, setAddOpen] = useState<boolean>(false);
   const [name, setName] = useState<string>("");
   const [phone, setPhone] = useState<string>("");
+  const [staffPassword, setStaffPassword] = useState<string>("");
+  const [showNewStaffPw, setShowNewStaffPw] = useState<boolean>(false);
   const [address, setAddress] = useState<string>("");
   const [monthlySalary, setMonthlySalary] = useState<string>("");
-  const [roleType, setRoleType] = useState<"staff" | "servicing">("staff");
+  const [creatingStaff, setCreatingStaff] = useState<boolean>(false);
 
-  // Direct Admin Password Assignment Modal (No reset/forgot-password flow)
+  // Admin Password Info Modal
   const [pwTarget, setPwTarget] = useState<PosEmployee | null>(null);
   const [newPasswordInput, setNewPasswordInput] = useState<string>("");
   const [showStaffPw, setShowStaffPw] = useState<boolean>(false);
@@ -134,14 +136,20 @@ export function StaffScreen() {
 
   const normalizedNewPhone = useMemo(() => normalizePhoneInput(phone), [phone]);
 
-  const handleAddStaff = (e: React.FormEvent) => {
+  const handleAddStaff = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creatingStaff) return;
     if (!name.trim()) {
       toast("কর্মীর নাম লিখুন");
       return;
     }
-    if (!normalizedNewPhone) {
-      toast("কর্মীর ফোন নম্বর লিখুন");
+    if (!normalizedNewPhone || normalizedNewPhone.length < 10) {
+      toast("সঠিক মোবাইল নম্বর লিখুন");
+      return;
+    }
+    const cleanPw = normalizePasswordInput(staffPassword);
+    if (cleanPw.length < 6) {
+      toast("স্টাফ পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে");
       return;
     }
     const salaryNum = Math.max(0, Math.round(parseAmountInput(monthlySalary)));
@@ -149,21 +157,28 @@ export function StaffScreen() {
       toast("মাসিক বেতনের সঠিক পরিমাণ লিখুন");
       return;
     }
-    // Every staff member's mobile number and initial password are identical
-    addEmployee({
-      name,
-      phone: normalizedNewPhone,
-      address: address || "—",
-      monthlySalary: salaryNum,
-      password: normalizedNewPhone,
-      roleType,
-    });
-    setName("");
-    setPhone("");
-    setAddress("");
-    setMonthlySalary("");
-    setRoleType("staff");
-    setAddOpen(false);
+    setCreatingStaff(true);
+    try {
+      const created = await addEmployee({
+        name,
+        phone: normalizedNewPhone,
+        address: address || "—",
+        monthlySalary: salaryNum,
+        password: cleanPw,
+        roleType: "staff",
+      });
+      if (created) {
+        setName("");
+        setPhone("");
+        setStaffPassword("");
+        setShowNewStaffPw(false);
+        setAddress("");
+        setMonthlySalary("");
+        setAddOpen(false);
+      }
+    } finally {
+      setCreatingStaff(false);
+    }
   };
 
   const openPasswordModal = (emp: PosEmployee) => {
@@ -253,7 +268,7 @@ export function StaffScreen() {
           <div>
             <h1 className="dm-page-title">স্টাফ, লগইন অ্যাকাউন্ট ও বেতন</h1>
             <p className="dm-page-sub">
-              কর্মী যোগ, লগইন পাসওয়ার্ড নির্ধারণ (নম্বর ও প্রাথমিক পাসওয়ার্ড একই) এবং বেতন পরিশোধ
+              কর্মী যোগ, নিরাপদ লগইন অ্যাকাউন্ট তৈরি এবং মাসিক বেতন পরিশোধ
             </p>
           </div>
         </div>
@@ -269,14 +284,14 @@ export function StaffScreen() {
         </div>
       </div>
 
-      {/* Dedicated Servicing Department Account Info Banner */}
-      <div className="dm-service-banner" role="region" aria-label="সার্ভিসিং বিভাগের আলাদা অ্যাকাউন্ট">
+      {/* Role Security Info Banner */}
+      <div className="dm-service-banner" role="region" aria-label="স্টাফ ও সার্ভিসিং লগইন নিরাপত্তা">
         <div className="dm-service-banner-left">
           <Wrench size={18} aria-hidden="true" />
           <div>
-            <strong>সার্ভিসিং বিভাগের আলাদা লগইন অ্যাকাউন্ট সক্রিয়</strong>
+            <strong>রোল-ভিত্তিক নিরাপদ লগইন সক্রিয়</strong>
             <small>
-              লগইন নম্বর ও পাসওয়ার্ড: <strong>{SERVICING_DEPT_PHONE}</strong> · সার্ভিসিং কাজ ও বিক্রয় করতে পারবে (রিপোর্ট, লাভ ও অর্থনৈতিক তথ্য গোপন থাকবে)। পাসওয়ার্ড রিসেট অপশন বন্ধ এবং পাসওয়ার্ড হ্যাশ (scrypt) সুরক্ষিত।
+              নতুন স্টাফ বা সার্ভিসিং কর্মী যোগ করলে আলাদা নিরাপদ লগইন অ্যাকাউন্ট তৈরি হবে (অ্যাডমিন সেশন লগআউট হবে না)। সার্ভিসিং কর্মী স্টক এডিট ও সার্ভিসিং পরিচালনা করতে পারবেন; রিপোর্ট, ক্রয় ও আর্থিক হিসাব শুধুমাত্র অ্যাডমিনের জন্য সংরক্ষিত।
             </small>
           </div>
         </div>
@@ -367,22 +382,17 @@ export function StaffScreen() {
           <div className="dm-order-grid">
             {filteredEmployees.map((emp) => {
               const paidTotal = paidByEmployee.get(emp.id) ?? 0;
-              const isServicingDept = emp.roleType === "servicing" || emp.id === "emp-servicing";
               return (
                 <article key={emp.id} className="dm-order-card">
                   <div className="dm-order-head">
                     <div style={{ minWidth: 0 }}>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 4 }}>
-                        <span
-                          className={`dm-badge ${
-                            isServicingDept ? "dm-badge-blue" : "dm-badge-emerald"
-                          }`}
-                        >
-                          {isServicingDept ? "সার্ভিসিং বিভাগ রোল" : "স্টাফ রোল"}
+                        <span className="dm-badge dm-badge-emerald">
+                          ফিল্ড স্টাফ রোল
                         </span>
                         <span className="dm-badge dm-badge-slate">
                           <ShieldCheck size={12} aria-hidden="true" />
-                          লগইন সক্রিয় (পাসওয়ার্ড হ্যাশড)
+                          নিরাপদ লগইন সক্রিয়
                         </span>
                       </div>
                       <strong style={{ display: "block", fontSize: 16 }}>{emp.name}</strong>
@@ -409,8 +419,8 @@ export function StaffScreen() {
                       <strong className="dm-text-emerald">{formatMoneyBn(paidTotal)}</strong>
                     </div>
                     <div>
-                      <span>প্রাথমিক পাসওয়ার্ড</span>
-                      <strong className="dm-text-blue">নম্বরের সমান</strong>
+                      <span>অ্যাকাউন্ট অবস্থা</span>
+                      <strong className="dm-text-blue">{emp.active ? "সক্রিয়" : "নিষ্ক্রিয়"}</strong>
                     </div>
                   </div>
 
@@ -433,17 +443,15 @@ export function StaffScreen() {
                       <KeyRound size={15} aria-hidden="true" />
                       <span>পাসওয়ার্ড প্রদান</span>
                     </button>
-                    {emp.id !== "emp-servicing" && (
-                      <button
-                        type="button"
-                        aria-label={`${emp.name} মুছে ফেলুন`}
-                        onClick={() => deleteEmployee(emp.id)}
-                        className="dm-icon-btn"
-                        style={{ width: 44, height: 44, color: "var(--dm-rose)" }}
-                      >
-                        <Trash2 size={16} aria-hidden="true" />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      aria-label={`${emp.name} মুছে ফেলুন`}
+                      onClick={() => deleteEmployee(emp.id)}
+                      className="dm-icon-btn"
+                      style={{ width: 44, height: 44, color: "var(--dm-rose)" }}
+                    >
+                      <Trash2 size={16} aria-hidden="true" />
+                    </button>
                   </div>
                 </article>
               );
@@ -508,7 +516,7 @@ export function StaffScreen() {
               <div>
                 <h2 className="dm-modal-title">নতুন স্টাফ ও লগইন অ্যাকাউন্ট</h2>
                 <p className="dm-modal-sub">
-                  কর্মীর মোবাইল নম্বর ও প্রাথমিক পাসওয়ার্ড একই হবে (নিরাপদভাবে হ্যাশ করা)
+                  কর্মীর মোবাইল নম্বর ও একটি শক্তিশালী পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর) নির্ধারণ করুন
                 </p>
               </div>
               <button
@@ -549,15 +557,29 @@ export function StaffScreen() {
                   />
                 </div>
                 <div className="dm-field">
-                  <label htmlFor="dm-staff-pw">প্রাথমিক পাসওয়ার্ড (নম্বরের সমান) *</label>
-                  <input
-                    id="dm-staff-pw"
-                    readOnly
-                    value={normalizedNewPhone}
-                    placeholder="ফোন নম্বর লিখলে স্বয়ংক্রিয়ভাবে বসবে"
-                    className="dm-input"
-                    style={{ background: "var(--dm-surface-tint)", fontWeight: 700 }}
-                  />
+                  <label htmlFor="dm-staff-pw">লগইন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর) *</label>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    <input
+                      id="dm-staff-pw"
+                      required
+                      minLength={6}
+                      type={showNewStaffPw ? "text" : "password"}
+                      value={staffPassword}
+                      onChange={(e) => setStaffPassword(e.target.value)}
+                      placeholder="শক্তিশালী পাসওয়ার্ড লিখুন"
+                      className="dm-input"
+                      style={{ flex: 1, minHeight: 44 }}
+                    />
+                    <button
+                      type="button"
+                      aria-label={showNewStaffPw ? "পাসওয়ার্ড লুকান" : "পাসওয়ার্ড দেখুন"}
+                      onClick={() => setShowNewStaffPw((prev) => !prev)}
+                      className="dm-icon-btn"
+                      style={{ minWidth: 44, minHeight: 44 }}
+                    >
+                      {showNewStaffPw ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -575,16 +597,19 @@ export function StaffScreen() {
                   />
                 </div>
                 <div className="dm-field">
-                  <label htmlFor="dm-staff-role">অ্যাকাউন্ট রোল</label>
-                  <select
-                    id="dm-staff-role"
-                    value={roleType}
-                    onChange={(e) => setRoleType(e.target.value as "staff" | "servicing")}
-                    className="dm-select"
+                  <label>অ্যাকাউন্ট রোল</label>
+                  <div
+                    className="dm-input"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      background: "var(--dm-surface-alt)",
+                      color: "var(--dm-ink-700)",
+                      fontWeight: 600,
+                    }}
                   >
-                    <option value="staff">স্টাফ (অ্যাসাইন করা সার্ভিসিং ও বিক্রয়)</option>
-                    <option value="servicing">সার্ভিসিং বিভাগ (সার্ভিসিং ও বিক্রয়)</option>
-                  </select>
+                    ফিল্ড স্টাফ (শুধুমাত্র অ্যাসাইন করা সার্ভিসিং ও নোটিফিকেশন)
+                  </div>
                 </div>
               </div>
 
@@ -594,7 +619,7 @@ export function StaffScreen() {
                   id="dm-staff-address"
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
-                  placeholder="যেমন: জিন্দাবাজার, সিলেট"
+                  placeholder="যেমন: ঢাকা, বাংলাদেশ"
                   className="dm-input"
                 />
               </div>
@@ -607,8 +632,8 @@ export function StaffScreen() {
               >
                 বাতিল
               </button>
-              <button type="submit" className="dm-btn dm-btn-primary">
-                সংরক্ষণ করুন
+              <button type="submit" disabled={creatingStaff} className="dm-btn dm-btn-primary">
+                {creatingStaff ? "তৈরি হচ্ছে…" : "সংরক্ষণ করুন"}
               </button>
             </div>
           </form>
@@ -690,19 +715,8 @@ export function StaffScreen() {
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 6 }}>
                   <small className="dm-text-muted">
-                    নতুন পাসওয়ার্ড সেট করলে পূর্বের পাসওয়ার্ড বাতিল হয়ে যাবে।
+                    নিরাপত্তার জন্য স্টাফ পাসওয়ার্ড পরিবর্তন করতে Firebase Console → Authentication → Users ব্যবহার করুন অথবা নতুন পাসওয়ার্ডসহ স্টাফ পুনরায় যোগ করুন।
                   </small>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNewPasswordInput(normalizePhoneInput(pwTarget.phone));
-                      setPwError(null);
-                    }}
-                    className="dm-inline-link-btn"
-                    style={{ minHeight: 44 }}
-                  >
-                    ডিফল্ট নম্বর ({pwTarget.phone}) বসান
-                  </button>
                 </div>
               </div>
             </div>

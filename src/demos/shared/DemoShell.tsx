@@ -139,8 +139,6 @@ export function DemoShell({ children }: { children: ReactNode }) {
       ];
     }
     return [
-      { label: "হোম", subRoute: "/", icon: House },
-      { label: "বিক্রি", subRoute: "/sales", icon: ShoppingCart },
       { label: "সার্ভিসিং", subRoute: "/servicing", icon: Wrench },
       {
         label: "নোটিফিকেশন",
@@ -148,7 +146,6 @@ export function DemoShell({ children }: { children: ReactNode }) {
         icon: Bell,
         badgeCount: unreadNotificationsCount,
       },
-      { label: "আরও", subRoute: "/more", icon: LayoutGrid },
     ];
   }, [isAdmin, unreadNotificationsCount]);
 
@@ -176,7 +173,7 @@ export function DemoShell({ children }: { children: ReactNode }) {
         Boolean(target?.isContentEditable);
       if (editable) return;
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (isAdmin && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setProfileOpen(false);
         setSearchOpen((prev) => !prev);
@@ -433,20 +430,22 @@ export function DemoShell({ children }: { children: ReactNode }) {
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setSearchOpen(true)}
-              aria-label="খুঁজুন"
-              className="dm-topbar-search"
-            >
-              <span className="dm-topbar-search-inner">
-                <Search size={16} aria-hidden="true" />
-                <span>খুঁজুন…</span>
-              </span>
-              <kbd className="dm-kbd" aria-hidden="true">
-                {isMac ? "⌘K" : "Ctrl K"}
-              </kbd>
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                aria-label="খুঁজুন"
+                className="dm-topbar-search"
+              >
+                <span className="dm-topbar-search-inner">
+                  <Search size={16} aria-hidden="true" />
+                  <span>খুঁজুন…</span>
+                </span>
+                <kbd className="dm-kbd" aria-hidden="true">
+                  {isMac ? "⌘K" : "Ctrl K"}
+                </kbd>
+              </button>
+            )}
 
             <div className="dm-topbar-right">
               {state.orgs.length > 1 && (
@@ -503,14 +502,16 @@ export function DemoShell({ children }: { children: ReactNode }) {
                 )}
               </button>
 
-              <button
-                type="button"
-                aria-label="খুঁজুন"
-                onClick={() => setSearchOpen(true)}
-                className="dm-mobile-search-btn"
-              >
-                <Search size={19} aria-hidden="true" />
-              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  aria-label="খুঁজুন"
+                  onClick={() => setSearchOpen(true)}
+                  className="dm-mobile-search-btn"
+                >
+                  <Search size={19} aria-hidden="true" />
+                </button>
+              )}
 
               <div className="dm-profile-wrap" ref={profileWrapRef}>
                 <button
@@ -530,12 +531,7 @@ export function DemoShell({ children }: { children: ReactNode }) {
                     <div className="dm-profile-head">
                       <strong>{currentUser.name}</strong>
                       <span>
-                        {currentUser.phone} ·{" "}
-                        {currentUser.role === "admin"
-                          ? "অ্যাডমিন"
-                          : currentUser.role === "servicing"
-                            ? "সার্ভিসিং বিভাগ"
-                            : "স্টাফ"}
+                        {currentUser.phone} · {currentUser.role === "admin" ? "অ্যাডমিন" : "স্টাফ"}
                       </span>
                     </div>
 

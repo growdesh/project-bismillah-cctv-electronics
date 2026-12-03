@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { canEditStockForRole } from "../../../lib/auth";
 import {
   formatDateBn,
   formatMoneyBn,
@@ -29,7 +30,7 @@ import {
   toBn,
 } from "../../../lib/global";
 import { useDemo } from "../demoStore";
-import type { DemoCustomer, DemoInvoice } from "../demoTypes";
+import type { DemoCustomer, DemoInvoice, DemoProduct } from "../demoTypes";
 
 function invoiceBadge(status: DemoInvoice["status"]) {
   if (status === "paid") return { label: "পরিশোধিত", cls: "dm-badge dm-badge-emerald" };
@@ -617,13 +618,14 @@ export function StockScreen() {
     capabilities,
     go,
     addProduct,
+    updateProduct,
     addCategory,
     renameCategory,
     deleteCategory,
     updateProductCategory,
     toast,
   } = useDemo();
-  const isAdmin = currentUser.role === "admin";
+  const canEditStock = canEditStockForRole(currentUser.role);
   const [search, setSearch] = useState<string>("");
   const [category, setCategory] = useState<string>("সব");
   const [stockFilter, setStockFilter] = useState<"all" | "low" | "out">("all");
@@ -634,9 +636,20 @@ export function StockScreen() {
   const [editingCat, setEditingCat] = useState<string | null>(null);
   const [editingCatValue, setEditingCatValue] = useState<string>("");
 
+  // Edit product modal state (7 editable fields)
+  const [editTarget, setEditTarget] = useState<DemoProduct | null>(null);
+  const [editName, setEditName] = useState<string>("");
+  const [editSku, setEditSku] = useState<string>("");
+  const [editCompany, setEditCompany] = useState<string>("");
+  const [editCategory, setEditCategory] = useState<string>("");
+  const [editBuyRate, setEditBuyRate] = useState<string>("");
+  const [editSellRate, setEditSellRate] = useState<string>("");
+  const [editStockQty, setEditStockQty] = useState<string>("");
+  const [savingEdit, setSavingEdit] = useState<boolean>(false);
+
   const [name, setName] = useState<string>("");
   const [catInput, setCatInput] = useState<string>(
-    () => state.categories[0] ?? "সাধারণ",
+    () => state.categories[0] ?? "বিসমিল্লাহ সিসিটিভি এন্ড ইলেকট্রনিক্স",
   );
   const [customNewCatInProduct, setCustomNewCatInProduct] = useState<string>("");
   const [companyInput, setCompanyInput] = useState<string>("");
@@ -761,6 +774,68 @@ export function StockScreen() {
     setEditingCatValue("");
   };
 
+  const openEditModal = (product: DemoProduct) => {
+    if (!canEditStock) return;
+    setEditTarget(product);
+    setEditName(product.name);
+    setEditSku(product.sku);
+    setEditCompany(product.company);
+    setEditCategory(product.category);
+    setEditBuyRate(String(product.purchaseRate));
+    setEditSellRate(String(product.saleRate));
+    setEditStockQty(String(product.paidStock));
+  };
+
+  const handleSaveEditProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget || savingEdit) return;
+    if (!editName.trim()) {
+      toast("পণ্যের নাম লিখুন");
+      return;
+    }
+    if (!editSku.trim()) {
+      toast("পণ্য কোড / SKU লিখুন");
+      return;
+    }
+    setSavingEdit(true);
+    try {
+      const ok = await updateProduct(editTarget.id, {
+        name: editName.trim(),
+        sku: editSku.trim(),
+        company: editCompany.trim() || "আকিজ গ্রুপ",
+        category: editCategory.trim() || "বিসমিল্লাহ সিসিটিভি এন্ড ইলেকট্রনিক্স",
+        purchaseRate: Math.max(0, parseAmountInput(editBuyRate)),
+        saleRate: Math.max(0, parseAmountInput(editSellRate)),
+        paidStock: Math.max(0, Math.round(parseAmountInput(editStockQty))),
+      });
+      if (ok) {
+        setEditTarget(null);
+      }
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  if (!canEditStock) {
+    return (
+      <div className="dm-stack-md">
+        <div className="dm-card dm-empty-state" role="alert">
+          <Package size={32} aria-hidden="true" />
+          <strong>স্টক শুধুমাত্র অ্যাডমিনের জন্য সংরক্ষিত</strong>
+          <span>অ্যাসাইন করা সার্ভিসিং কাজ দেখতে সার্ভিসিং পেজে যান।</span>
+          <button
+            type="button"
+            onClick={() => go("/servicing")}
+            className="dm-btn dm-btn-primary"
+            style={{ minHeight: 44 }}
+          >
+            সার্ভিসিং পেজে যান
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="dm-stack-md">
       <div className="dm-page-head">
@@ -846,14 +921,14 @@ export function StockScreen() {
               </span>
             </span>
           </div>
-          {isAdmin && (
+          {canEditStock && (
             <>
               <div className="dm-kpi-card" style={{ cursor: "default" }}>
                 <span className="dm-kpi-icon dm-tone-rose" aria-hidden="true">
                   <Wallet size={19} />
                 </span>
                 <span className="dm-kpi-meta">
-                  <span className="dm-kpi-label">মূল্য (WAC)</span>
+                  <span className="dm-kpi-label">মোট ক্রয়মূল্য</span>
                   <span className="dm-kpi-value dm-text-rose">
                     {formatMoneyBn(kpis.totalValue)}
                   </span>
@@ -902,18 +977,18 @@ export function StockScreen() {
             <span className="dm-kpi-meta">
               <span className="dm-kpi-label">মোট মজুত</span>
               <span className="dm-kpi-value dm-text-emerald">
-                {formatNumberBn(kpis.paidStock)}
+                {formatNumberBn(kpis.paidStock)} পিস
               </span>
             </span>
           </div>
-          {isAdmin && (
+          {canEditStock && (
             <>
               <div className="dm-kpi-card" style={{ cursor: "default" }}>
                 <span className="dm-kpi-icon dm-tone-blue" aria-hidden="true">
                   <Wallet size={19} />
                 </span>
                 <span className="dm-kpi-meta">
-                  <span className="dm-kpi-label">স্টক মূল্য</span>
+                  <span className="dm-kpi-label">মোট ক্রয়মূল্য</span>
                   <span className="dm-kpi-value dm-text-blue">
                     {formatMoneyBn(kpis.totalValue)}
                   </span>
@@ -993,22 +1068,23 @@ export function StockScreen() {
         ))}
       </div>
 
-      {/* 5-Col Stock Table */}
-      <div className="dm-table-wrap">
+      {/* Desktop Stock Table */}
+      <div className="dm-table-wrap dm-stock-desktop-table">
         <table className="dm-table">
           <thead>
             <tr>
               <th>পণ্য</th>
               <th>কোম্পানি ও ক্যাটাগরি</th>
-              <th>{isAdmin ? "দর (ক্রয় / বিক্রয়)" : "বিক্রয় দর"}</th>
+              <th>{canEditStock ? "দর (ক্রয় / বিক্রয়)" : "বিক্রয় দর"}</th>
               <th>স্টক</th>
-              <th>{isAdmin ? "মোট ক্রয়মূল্য" : "মোট বিক্রয়মূল্য"}</th>
+              <th>{canEditStock ? "মোট ক্রয়মূল্য" : "মোট বিক্রয়মূল্য"}</th>
+              {canEditStock && <th>অ্যাকশন</th>}
             </tr>
           </thead>
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={5} className="dm-empty-inline">
+                <td colSpan={canEditStock ? 6 : 5} className="dm-empty-inline">
                   কোনো পণ্য পাওয়া যায়নি
                 </td>
               </tr>
@@ -1027,24 +1103,28 @@ export function StockScreen() {
                       <span style={{ display: "block", fontWeight: 600, marginBottom: 4 }}>
                         {p.company}
                       </span>
-                      <select
-                        aria-label={`${p.name} ক্যাটাগরি`}
-                        value={p.category}
-                        onChange={(e) => updateProductCategory(p.id, e.target.value)}
-                        className="dm-select dm-inline-cat-select"
-                      >
-                        {managedCategories.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
+                      {canEditStock ? (
+                        <select
+                          aria-label={`${p.name} ক্যাটাগরি`}
+                          value={p.category}
+                          onChange={(e) => updateProductCategory(p.id, e.target.value)}
+                          className="dm-select dm-inline-cat-select"
+                        >
+                          {managedCategories.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <small className="dm-text-muted">{p.category}</small>
+                      )}
                     </td>
                     <td>
                       <span style={{ display: "block" }}>
                         বিক্রয়: <strong>{formatMoneyBn(p.saleRate)}</strong>
                       </span>
-                      {isAdmin && (
+                      {canEditStock && (
                         <small className="dm-text-muted">
                           ক্রয়: {formatMoneyBn(p.purchaseRate)}
                         </small>
@@ -1084,9 +1164,22 @@ export function StockScreen() {
                     </td>
                     <td>
                       <strong>
-                        {formatMoneyBn(total * (isAdmin ? p.purchaseRate : p.saleRate))}
+                        {formatMoneyBn(total * (canEditStock ? p.purchaseRate : p.saleRate))}
                       </strong>
                     </td>
+                    {canEditStock && (
+                      <td>
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(p)}
+                          className="dm-btn dm-btn-soft-emerald dm-btn-sm"
+                          style={{ minHeight: 44 }}
+                        >
+                          <Pencil size={15} aria-hidden="true" />
+                          <span>এডিট</span>
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 );
               })
@@ -1094,6 +1187,243 @@ export function StockScreen() {
           </tbody>
         </table>
       </div>
+
+      {/* Mobile Stock Cards */}
+      <div className="dm-stock-mobile-cards">
+        {filtered.length === 0 ? (
+          <div className="dm-card dm-empty-state">
+            <Package size={30} aria-hidden="true" />
+            <p>কোনো পণ্য পাওয়া যায়নি</p>
+          </div>
+        ) : (
+          filtered.map((p) => {
+            const total = p.paidStock + p.freeStock;
+            const isOut = total <= 0;
+            const isLow = total > 0 && total <= p.minStock;
+            return (
+              <article key={p.id} className="dm-order-card">
+                <div className="dm-order-head">
+                  <div style={{ minWidth: 0 }}>
+                    <span className="dm-badge dm-badge-slate" style={{ marginBottom: 4 }}>
+                      {p.sku}
+                    </span>
+                    <strong style={{ display: "block", fontSize: 15.5 }}>{p.name}</strong>
+                    <small className="dm-text-muted">
+                      {p.company} · {p.category}
+                    </small>
+                  </div>
+                  <span
+                    className={`dm-badge ${
+                      isOut
+                        ? "dm-badge-rose"
+                        : isLow
+                          ? "dm-badge-amber"
+                          : "dm-badge-emerald"
+                    }`}
+                  >
+                    {isOut ? "স্টক নেই" : `${toBn(total)} ${p.unit}`}
+                  </span>
+                </div>
+
+                <div className="dm-order-metrics">
+                  {canEditStock && (
+                    <div>
+                      <span>ক্রয় দর</span>
+                      <strong>{formatMoneyBn(p.purchaseRate)}</strong>
+                    </div>
+                  )}
+                  <div>
+                    <span>বিক্রয় দর</span>
+                    <strong className="dm-text-emerald">{formatMoneyBn(p.saleRate)}</strong>
+                  </div>
+                  <div>
+                    <span>{canEditStock ? "মোট ক্রয়মূল্য" : "মোট বিক্রয়মূল্য"}</span>
+                    <strong className="dm-text-blue">
+                      {formatMoneyBn(total * (canEditStock ? p.purchaseRate : p.saleRate))}
+                    </strong>
+                  </div>
+                </div>
+
+                {canEditStock && (
+                  <div className="dm-order-foot">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(p)}
+                      className="dm-btn dm-btn-soft-emerald dm-btn-full"
+                      style={{ minHeight: 44 }}
+                    >
+                      <Pencil size={15} aria-hidden="true" />
+                      <span>এডিট</span>
+                    </button>
+                  </div>
+                )}
+              </article>
+            );
+          })
+        )}
+      </div>
+
+      {/* Edit Product Modal (Admin & Servicing Only) */}
+      {editTarget && canEditStock && (
+        <div
+          className="dm-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="পণ্য এডিট করুন"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !savingEdit) setEditTarget(null);
+          }}
+        >
+          <form onSubmit={handleSaveEditProduct} className="dm-modal">
+            <div className="dm-modal-head">
+              <div>
+                <h2 className="dm-modal-title">পণ্য এডিট করুন</h2>
+                <p className="dm-modal-sub">
+                  পণ্যের নাম, কোড, দর ও স্টক সরাসরি ডাটাবেসে আপডেট হবে
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="বন্ধ করুন"
+                disabled={savingEdit}
+                onClick={() => setEditTarget(null)}
+                className="dm-modal-close"
+                style={{ minWidth: 44, minHeight: 44 }}
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="dm-modal-body">
+              <div className="dm-field">
+                <label htmlFor="dm-edit-name">পণ্যের নাম *</label>
+                <input
+                  id="dm-edit-name"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  placeholder="যেমন: আকিজ ১৮ওয়াড প্যানেল লাইট"
+                  className="dm-input"
+                />
+              </div>
+
+              <div className="dm-form-row-2">
+                <div className="dm-field">
+                  <label htmlFor="dm-edit-sku">পণ্য কোড / SKU *</label>
+                  <input
+                    id="dm-edit-sku"
+                    required
+                    value={editSku}
+                    onChange={(e) => setEditSku(e.target.value)}
+                    placeholder="যেমন: BCE-104"
+                    className="dm-input"
+                  />
+                </div>
+                <div className="dm-field">
+                  <label htmlFor="dm-edit-company">কোম্পানি / ব্র্যান্ড</label>
+                  <input
+                    id="dm-edit-company"
+                    value={editCompany}
+                    onChange={(e) => setEditCompany(e.target.value)}
+                    placeholder="যেমন: আকিজ গ্রুপ"
+                    className="dm-input"
+                  />
+                </div>
+              </div>
+
+              <div className="dm-field">
+                <label htmlFor="dm-edit-category">ক্যাটাগরি / শাখা</label>
+                <input
+                  id="dm-edit-category"
+                  list="dm-edit-category-list"
+                  value={editCategory}
+                  onChange={(e) => setEditCategory(e.target.value)}
+                  placeholder="যেমন: বিসমিল্লাহ সিসিটিভি এন্ড ইলেকট্রনিক্স"
+                  className="dm-input"
+                />
+                <datalist id="dm-edit-category-list">
+                  {managedCategories.map((c) => (
+                    <option key={c} value={c} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div className="dm-form-row-2">
+                <div className="dm-field">
+                  <label htmlFor="dm-edit-buy">ক্রয় দর (৳) *</label>
+                  <input
+                    id="dm-edit-buy"
+                    required
+                    inputMode="decimal"
+                    value={editBuyRate}
+                    onChange={(e) => setEditBuyRate(e.target.value)}
+                    className="dm-input"
+                  />
+                </div>
+                <div className="dm-field">
+                  <label htmlFor="dm-edit-sell">বিক্রয় দর (৳) *</label>
+                  <input
+                    id="dm-edit-sell"
+                    required
+                    inputMode="decimal"
+                    value={editSellRate}
+                    onChange={(e) => setEditSellRate(e.target.value)}
+                    className="dm-input"
+                  />
+                </div>
+              </div>
+
+              <div className="dm-field">
+                <label htmlFor="dm-edit-qty">স্টক পরিমাণ ({editTarget.unit || "পিস"}) *</label>
+                <input
+                  id="dm-edit-qty"
+                  required
+                  inputMode="numeric"
+                  value={editStockQty}
+                  onChange={(e) => setEditStockQty(e.target.value)}
+                  className="dm-input"
+                />
+              </div>
+
+              <div
+                className="dm-card dm-card-pad-sm"
+                style={{
+                  background: "var(--dm-surface-tint)",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                }}
+              >
+                <span className="dm-kpi-label">হিসাবকৃত মোট ক্রয়মূল্য</span>
+                <strong className="dm-text-blue">
+                  {formatMoneyBn(
+                    Math.max(0, Math.round(parseAmountInput(editStockQty))) *
+                      Math.max(0, parseAmountInput(editBuyRate)),
+                  )}
+                </strong>
+              </div>
+            </div>
+            <div className="dm-modal-foot">
+              <button
+                type="button"
+                disabled={savingEdit}
+                onClick={() => setEditTarget(null)}
+                className="dm-btn dm-btn-outline"
+                style={{ minHeight: 44 }}
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="dm-btn dm-btn-primary"
+                style={{ minHeight: 44 }}
+              >
+                {savingEdit ? "আপডেট হচ্ছে…" : "আপডেট সংরক্ষণ করুন"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Add Product Modal */}
       {addModalOpen && (
@@ -1175,8 +1505,8 @@ export function StockScreen() {
                   />
                 </div>
               )}
-              <div className={isAdmin ? "dm-form-row-2" : "dm-field"}>
-                {isAdmin && (
+              <div className={canEditStock ? "dm-form-row-2" : "dm-field"}>
+                {canEditStock && (
                   <div className="dm-field">
                     <label htmlFor="dm-stk-buy">ক্রয় দর (৳)</label>
                     <input

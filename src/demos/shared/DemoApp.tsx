@@ -1,7 +1,7 @@
 import { ShieldAlert } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
 import { Seo } from "../../components/Seo";
-import { isRouteAllowedForRole } from "../../lib/auth";
+import { getDefaultRouteForRole, isRouteAllowedForRole } from "../../lib/auth";
 import { getDemoModeMeta } from "../../lib/global";
 import { DemoShell } from "./DemoShell";
 import { useDemo } from "./demoStore";
@@ -54,37 +54,39 @@ export function DemoApp({
 
   const isAllowed = isRouteAllowedForRole(route, currentUser.role);
 
+  useEffect(() => {
+    if (!isAllowed && currentUser.role !== "admin") {
+      go(getDefaultRouteForRole(currentUser.role));
+    }
+  }, [isAllowed, currentUser.role, go]);
+
   const extraScreen = officeRoutes && Object.hasOwn(officeRoutes, route) ? officeRoutes[route] : undefined;
-  let screen = extraScreen ?? <DashboardScreen />;
+  let screen = extraScreen ?? (currentUser.role === "admin" ? <DashboardScreen /> : <ServicingScreen />);
 
   if (!isAllowed) {
-    screen = (
-      <div className="dm-stack-md">
-        <div className="dm-card dm-empty-state" role="alert">
-          <ShieldAlert size={36} className="dm-text-rose" aria-hidden="true" />
-          <strong>অনুমতি সংরক্ষিত (Access Denied)</strong>
-          <span>
-            এই পেজ এবং আর্থিক/প্রশাসনিক তথ্য শুধুমাত্র অ্যাডমিনের জন্য সংরক্ষিত। আপনার অ্যাকাউন্ট থেকে সার্ভিসিং এবং অনুমোদিত বিক্রয় কার্যক্রম পরিচালনা করা যাবে।
-          </span>
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", justifyContent: "center" }}>
-            <button
-              type="button"
-              onClick={() => go("/servicing")}
-              className="dm-btn dm-btn-primary"
-            >
-              সার্ভিসিং বিভাগে যান
-            </button>
-            <button
-              type="button"
-              onClick={() => go("/")}
-              className="dm-btn dm-btn-outline"
-            >
-              ড্যাশবোর্ডে ফিরুন
-            </button>
+    screen =
+      currentUser.role !== "admin" ? (
+        <ServicingScreen />
+      ) : (
+        <div className="dm-stack-md">
+          <div className="dm-card dm-empty-state" role="alert">
+            <ShieldAlert size={36} className="dm-text-rose" aria-hidden="true" />
+            <strong>অনুমতি সংরক্ষিত (Access Denied)</strong>
+            <span>
+              এই পেজ এবং আর্থিক/প্রশাসনিক তথ্য শুধুমাত্র অ্যাডমিনের জন্য সংরক্ষিত।
+            </span>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", justifyContent: "center" }}>
+              <button
+                type="button"
+                onClick={() => go("/servicing")}
+                className="dm-btn dm-btn-primary"
+              >
+                সার্ভিসিং বিভাগে যান
+              </button>
+            </div>
           </div>
         </div>
-      </div>
-    );
+      );
   } else {
     switch (route) {
       case "/":

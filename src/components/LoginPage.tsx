@@ -1,7 +1,7 @@
 import { AlertCircle, Eye, EyeOff, Lock, LogIn, Phone } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import type { PosAuthUser } from "../demos/shared/demoTypes";
-import { loginWithServer } from "../lib/auth";
+import { loginWithFirebase } from "../lib/auth";
 import { BUSINESS } from "../lib/config";
 import { BrandMark } from "./BrandMark";
 import { PWAInstallButton } from "./PWAInstallButton";
@@ -25,7 +25,7 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
     if (submitting) return;
     setSubmitting(true);
     try {
-      const result = await loginWithServer(phone, password);
+      const result = await loginWithFirebase(phone, password);
       if (!result.ok) {
         setError(result.error);
         setInvalidField(result.field);

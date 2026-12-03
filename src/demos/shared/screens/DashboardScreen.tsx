@@ -463,11 +463,7 @@ export function DashboardScreen() {
         <header className="dm-greeting">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
             <div>
-              <h1>
-                {currentUser.role === "servicing"
-                  ? "সার্ভিসিং বিভাগ ড্যাশবোর্ড"
-                  : "স্টাফ সার্ভিসিং ড্যাশবোর্ড"}
-              </h1>
+              <h1>স্টাফ সার্ভিসিং ড্যাশবোর্ড</h1>
               <p>
                 {currentUser.name} ({currentUser.phone}) · {activeOrg.name} · {formatDateBn(todayIso)}
               </p>

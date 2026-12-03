@@ -32,6 +32,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { isRouteAllowedForRole, normalizePasswordInput } from "../../../lib/auth";
 import { BUSINESS, CONTACT, MESSAGES } from "../../../lib/config";
+import { downloadPosBackupJson } from "../../../lib/firestoreStore";
 import {
   GLOBAL_POLICY,
   getDemoModeMeta,
@@ -790,9 +791,12 @@ export function SettingsScreen() {
     updateBusiness,
     updateSettings,
     updateAdminPassword,
-    resetDemo,
+    seedInitialData,
+    cleanupExpiredData,
     toast,
   } = useDemo();
+  const [seeding, setSeeding] = useState<boolean>(false);
+  const [cleaning, setCleaning] = useState<boolean>(false);
 
   const { search } = useRouter();
   const modeMeta = getDemoModeMeta(mode);
@@ -888,9 +892,9 @@ export function SettingsScreen() {
     if (savingAdminPw) return;
     const cleanNew = normalizePasswordInput(adminNewPw);
     const cleanConfirm = normalizePasswordInput(adminConfirmPw);
-    if (cleanNew.length < 4) {
+    if (cleanNew.length < 6) {
       setAdminPwSuccess(null);
-      setAdminPwError("নতুন পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে");
+      setAdminPwError("নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে");
       return;
     }
     if (cleanNew !== cleanConfirm) {
@@ -1207,14 +1211,14 @@ export function SettingsScreen() {
                 id="dm-admin-new-pw"
                 type={showAdminNewPw ? "text" : "password"}
                 required
-                minLength={4}
+                minLength={6}
                 value={adminNewPw}
                 onChange={(e) => {
                   setAdminNewPw(e.target.value);
                   if (adminPwError) setAdminPwError(null);
                   if (adminPwSuccess) setAdminPwSuccess(null);
                 }}
-                placeholder="কমপক্ষে ৪ অক্ষরের নতুন পাসওয়ার্ড"
+                placeholder="কমপক্ষে ৬ অক্ষরের নতুন পাসওয়ার্ড"
                 className="dm-input"
                 style={{ flex: 1, minHeight: 44 }}
               />
@@ -1237,7 +1241,7 @@ export function SettingsScreen() {
                 id="dm-admin-confirm-pw"
                 type={showAdminConfirmPw ? "text" : "password"}
                 required
-                minLength={4}
+                minLength={6}
                 value={adminConfirmPw}
                 onChange={(e) => {
                   setAdminConfirmPw(e.target.value);
@@ -1261,7 +1265,7 @@ export function SettingsScreen() {
           </div>
 
           <small className="dm-text-muted">
-            পাসওয়ার্ড পরিবর্তন করলে সার্ভারে নিরাপদভাবে হ্যাশ করে সংরক্ষণ করা হবে। বর্তমান সেশন চালু থাকবে এবং অন্য সেশনগুলো লগআউট হয়ে যাবে।
+            পাসওয়ার্ড পরিবর্তন করলে Firebase Authentication-এ সরাসরি আপডেট হবে। নিরাপত্তার প্রয়োজনে পুনরায় লগইন করতে হতে পারে।
           </small>
 
           <div>
@@ -1307,24 +1311,78 @@ export function SettingsScreen() {
           <div
             className="dm-card dm-card-pad-sm"
             style={{
+              background: "#ecfdf5",
+              borderColor: "#a7f3d0",
+            }}
+          >
+            <strong style={{ display: "block", color: "#065f46" }}>
+              প্রাথমিক পণ্য সিড (Seed Initial Data)
+            </strong>
+            <p className="dm-page-sub" style={{ color: "#047857", marginBottom: 10 }}>
+              আকিজ গ্রুপের প্রাথমিক ৪টি পণ্য (BCE-101 থেকে BCE-104, মোট ৩৩ পিস, মোট ক্রয়মূল্য ৳১৯,৮৩১) ডুপ্লিকেট ছাড়াই Firestore-এ সিড করুন।
+            </p>
+            <button
+              type="button"
+              disabled={seeding}
+              onClick={async () => {
+                setSeeding(true);
+                try {
+                  await seedInitialData();
+                } finally {
+                  setSeeding(false);
+                }
+              }}
+              className="dm-btn dm-btn-primary"
+              style={{ minHeight: 44 }}
+            >
+              <RefreshCw size={16} aria-hidden="true" />
+              <span>{seeding ? "সিড হচ্ছে…" : "Seed Initial Data (৪টি পণ্য)"}</span>
+            </button>
+          </div>
+
+          <div
+            className="dm-card dm-card-pad-sm"
+            style={{
               background: "var(--dm-amber-50)",
               borderColor: "var(--dm-amber-200)",
             }}
           >
             <strong style={{ display: "block", color: "#92400e" }}>
-              ডাটা রিসেট
+              ব্যাকআপ ও পুরানো ডাটা ক্লিনআপ (Spark Free-Tier)
             </strong>
             <p className="dm-page-sub" style={{ color: "#78350f", marginBottom: 10 }}>
-              বর্তমান সেশনের সকল পরিবর্তন মুছে প্রাথমিক ডাটায় ফিরে যান।
+              ক্লিনআপ করার আগে JSON ব্যাকআপ ডাউনলোড করুন। ক্লিনআপ ৩০ দিনের পুরানো নোটিফিকেশন এবং ১৮০ দিনের পুরানো পরিশোধিত রেকর্ড পরিষ্কার করবে।
             </p>
-            <button
-              type="button"
-              onClick={resetDemo}
-              className="dm-btn dm-btn-dark"
-            >
-              <RefreshCw size={16} aria-hidden="true" />
-              <span>ডাটা রিসেট করুন</span>
-            </button>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                onClick={() => {
+                  downloadPosBackupJson(state);
+                  toast("ডাটা ব্যাকআপ ডাউনলোড শুরু হয়েছে");
+                }}
+                className="dm-btn dm-btn-outline"
+                style={{ minHeight: 44 }}
+              >
+                <span>JSON ব্যাকআপ ডাউনলোড</span>
+              </button>
+              <button
+                type="button"
+                disabled={cleaning}
+                onClick={async () => {
+                  setCleaning(true);
+                  try {
+                    await cleanupExpiredData();
+                  } finally {
+                    setCleaning(false);
+                  }
+                }}
+                className="dm-btn dm-btn-dark"
+                style={{ minHeight: 44 }}
+              >
+                <RefreshCw size={16} aria-hidden="true" />
+                <span>{cleaning ? "ক্লিনআপ হচ্ছে…" : "পুরানো ডাটা ক্লিনআপ"}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

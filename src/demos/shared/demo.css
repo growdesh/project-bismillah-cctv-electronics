@@ -2545,3 +2545,25 @@ div.dm-kpi-card:hover {
     border-radius: 16px;
   }
 }
+
+/* ───────── Stock Desktop Table vs Mobile Cards ───────── */
+
+.dm-stock-desktop-table {
+  display: none;
+}
+
+.dm-stock-mobile-cards {
+  display: grid;
+  gap: 12px;
+}
+
+@media (min-width: 768px) {
+  .dm-stock-desktop-table {
+    display: block;
+  }
+
+  .dm-stock-mobile-cards {
+    display: none;
+  }
+}
+

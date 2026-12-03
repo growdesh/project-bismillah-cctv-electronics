@@ -1,6 +1,6 @@
 import type { DemoMode } from "../../lib/global";
 
-export type PosUserRole = "admin" | "staff" | "servicing";
+export type PosUserRole = "admin" | "staff";
 
 export interface PosAuthUser {
   id: string;
@@ -194,7 +194,7 @@ export interface PosEmployee {
   monthlySalary: number;
   joinedAt: string;
   active: boolean;
-  roleType?: "staff" | "servicing";
+  roleType?: "staff";
   passwordUpdatedAt?: string;
 }
 
@@ -211,6 +211,18 @@ export interface PosSalaryPayment {
 }
 
 export type ServiceJobStatus = "pending" | "ongoing" | "completed" | "delivered";
+
+export interface ServiceJobUsedPart {
+  id: string;
+  productId: string;
+  sku: string;
+  name: string;
+  qty: number;
+  unitRate: number;
+  subtotal: number;
+  addedAt: string;
+  addedByName?: string;
+}
 
 export interface PosServiceJob {
   id: string;
@@ -230,6 +242,9 @@ export interface PosServiceJob {
   status: ServiceJobStatus;
   paymentStatus: "paid" | "partial" | "due";
   serviceCharge: number;
+  partsUsed?: ServiceJobUsedPart[];
+  partsTotal?: number;
+  fieldNotes?: string;
   paidCharge: number;
   dueCharge: number;
   paymentMethod?: string;
@@ -346,6 +361,20 @@ export interface DemoStoreValue {
     freeStock?: number;
     minStock?: number;
   }) => DemoProduct;
+  updateProduct: (
+    productId: string,
+    patch: {
+      name: string;
+      sku: string;
+      company: string;
+      category: string;
+      purchaseRate: number;
+      saleRate: number;
+      paidStock: number;
+      freeStock?: number;
+      unit?: string;
+    },
+  ) => Promise<boolean>;
   addCategory: (name: string) => string | null;
   renameCategory: (oldName: string, newName: string) => void;
   deleteCategory: (name: string) => void;
@@ -356,8 +385,8 @@ export interface DemoStoreValue {
     address: string;
     monthlySalary: number;
     password?: string;
-    roleType?: "staff" | "servicing";
-  }) => PosEmployee;
+    roleType?: "staff";
+  }) => Promise<PosEmployee | null>;
   updateEmployeePassword: (employeeId: string, newPassword: string) => Promise<boolean>;
   updateAdminPassword: (newPassword: string) => Promise<boolean>;
   deleteEmployee: (id: string) => void;
@@ -390,6 +419,15 @@ export interface DemoStoreValue {
   }) => PosServiceJob;
   updateServiceJobStaff: (jobId: string, staffIds: string[]) => void;
   updateServiceJobStatus: (jobId: string, status: ServiceJobStatus) => void;
+  logServiceJobParts: (input: {
+    jobId: string;
+    items: { productId: string; qty: number }[];
+  }) => Promise<boolean>;
+  updateServiceJobFieldNotes: (
+    jobId: string,
+    fieldNotes: string,
+    status?: ServiceJobStatus,
+  ) => Promise<boolean>;
   completeServiceJob: (input: {
     jobId: string;
     serviceCharge: number;
@@ -434,6 +472,9 @@ export interface DemoStoreValue {
   addRoute: (input: { name: string; code?: string; area: string; staffName?: string }) => DemoRoute;
   updateBusiness: (patch: Partial<DemoOrg>) => void;
   updateSettings: (patch: Partial<DemoSettings>) => void;
+  seedInitialData: () => Promise<boolean>;
+  cleanupExpiredData: () => Promise<number>;
+  refreshData: () => Promise<void>;
   resetDemo: () => void;
   logout: () => void;
   toast: (message: string) => void;
